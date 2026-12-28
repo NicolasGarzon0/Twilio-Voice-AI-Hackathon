@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="config" content="{{config}}" />
+    <title>Offline Commerce</title>
+    <link rel="stylesheet" href="/static/account.css" />
+    <script src="/static/vendor/supabase-js-2.121.0.js" defer></script>
+    <script src="/static/account.js" type="module"></script>
+  </head>
+  <body>
+    <aside class="cover">
+      <p class="cover-title">Offline Commerce</p>
+      <p class="cover-city" id="cover-city">Phoenix metro</p>
+      <p class="cover-note">Local businesses your AI assistant can find for you, even the ones that only pick up the phone.</p>
+    </aside>
+
+    <main>
+      <p id="loading" role="status">Loading</p>
+      <p id="problem" class="problem" role="alert" hidden></p>
+
+      <form id="signup" hidden>
+        <h1 id="signup-title">Create your account</h1>
+        <label>Full name <input name="full_name" autocomplete="name" maxlength="120" required /></label>
+        <label>Mobile number <input name="phone" type="tel" autocomplete="tel" placeholder="(602) 555-0100" required /></label>
+        <label>Your city <select name="city_slug" required></select></label>
+        <label>Preferred language
+          <select name="preferred_language">
+            <option value="en">English</option>
+            <option value="es">Español</option>
+          </select>
+        </label>
+        <fieldset id="credentials">
+          <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+          <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" required />
+            <small>At least 8 characters</small>
+          </label>
+        </fieldset>
+        <button type="submit" id="signup-submit">Create account</button>
+        <button type="button" class="quiet" id="to-signin">I already have an account</button>
+      </form>
+
+      <form id="signin" hidden>
+        <h1>Sign in</h1>
+        <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit">Sign in</button>
+        <button type="button" class="quiet" id="to-signup">Create an account instead</button>
+      </form>
+
+      <section id="consent" hidden>
+        <h1>Connect <span id="client-name"></span>?</h1>
+        <p>It will be able to:</p>
+        <ul>
+          <li>See your name, mobile number, home city and language</li>
+          <li>Search local businesses for you</li>
+          <li>Change your home city when you ask</li>
+        </ul>
+        <p>It cannot contact a business or spend money.</p>
+        <p class="destination">After you connect, you return to <strong id="client-host"></strong>. Only continue if you started this from there.</p>
+        <button type="button" id="approve">Connect</button>
+        <button type="button" class="quiet" id="deny">Cancel</button>
+      </section>
+
+      <section id="account" hidden>
+        <h1>You're signed up</h1>
+        <p>Add this address as a custom connector in Claude, then choose Connect.</p>
+        <div class="address"><code id="mcp-url"></code><button type="button" id="copy">Copy</button></div>
+        <label>Your city <select id="home-city"></select></label>
+        <p id="saved" role="status"></p>
+        <button type="button" class="quiet" id="signout">Sign out</button>
+      </section>
+    </main>
+  </body>
+</html>

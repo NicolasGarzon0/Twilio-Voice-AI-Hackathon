@@ -1,0 +1,213 @@
+@font-face {
+  font-family: "Archivo";
+  src: url("/static/vendor/archivo.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  --directory: #ffc61a;
+  --ink: #1d1a4b;
+  --ink-soft: #57557a;
+  --rule: #b9b8cc;
+  --paper: #ffffff;
+  --alarm: #b3201c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(18rem, 5fr) 7fr;
+  color: var(--ink);
+  background: var(--paper);
+  font: 400 1rem/1.5 "Archivo", sans-serif;
+}
+
+/* The cover of a phone directory, reprinted for whichever city is chosen. */
+.cover {
+  display: flex;
+  flex-direction: column;
+  padding: 2.5rem;
+  background: var(--directory);
+}
+
+.cover p {
+  margin: 0;
+}
+
+.cover-title {
+  font-weight: 700;
+  font-size: 1.125rem;
+}
+
+.cover-city {
+  margin-block: auto !important;
+  font-size: clamp(3.5rem, 8.5vw, 8rem);
+  font-weight: 850;
+  font-stretch: 62%;
+  line-height: 0.88;
+  overflow-wrap: break-word;
+}
+
+.cover-note {
+  max-width: 26rem;
+}
+
+main {
+  width: 100%;
+  max-width: 30rem;
+  padding: 2.5rem;
+  margin: auto;
+}
+
+h1 {
+  margin: 0 0 1.5rem;
+  font-size: 2rem;
+  font-weight: 750;
+  font-stretch: 85%;
+  line-height: 1.1;
+}
+
+form,
+section {
+  display: grid;
+  gap: 1rem;
+}
+
+form h1,
+section h1 {
+  margin-bottom: 0.5rem;
+}
+
+section p,
+section ul {
+  margin: 0;
+}
+
+section ul {
+  padding-left: 1.25rem;
+}
+
+fieldset {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+label {
+  display: grid;
+  gap: 0.25rem;
+  font-weight: 600;
+}
+
+small {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+
+input,
+select {
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  font: inherit;
+  font-weight: 400;
+  color: inherit;
+  background: var(--paper);
+  border: 1px solid var(--ink-soft);
+  border-radius: 4px;
+}
+
+button {
+  padding: 0.75rem 1.25rem;
+  font: inherit;
+  font-weight: 700;
+  color: var(--paper);
+  background: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+button.quiet {
+  color: var(--ink);
+  background: transparent;
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 3px solid var(--directory);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.problem {
+  margin: 0 0 1.5rem;
+  padding-left: 0.75rem;
+  color: var(--alarm);
+  border-left: 3px solid var(--alarm);
+}
+
+.destination {
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+
+.address {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.address code {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 46rem) {
+  body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+
+  .cover {
+    gap: 0.5rem;
+    padding: 1.25rem 1.5rem;
+  }
+
+  .cover-city {
+    margin-block: 0 !important;
+    font-size: 3rem;
+  }
+
+  .cover-note {
+    display: none;
+  }
+
+  main {
+    padding: 1.5rem;
+    margin: 0 auto;
+  }
+}

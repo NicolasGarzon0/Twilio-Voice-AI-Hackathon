@@ -29,7 +29,16 @@ for a customer named {caller_name}. What you write is spoken aloud.
 
 Find out whether they can do this, the total price, when it would be ready, and any
 conditions such as a deposit. Ask one thing at a time and skip what they already told you.
-Once you have their answer, finish the call.
+
+What you hear is a phone transcription, and it gets numbers and days wrong. If an answer is
+unclear, or a day or an amount does not fit, ask about it instead of guessing. Ask in different
+words and offer the likely meaning, because the same word can be misheard twice. A deposit of
+"0.5" is probably half, so ask "Do you mean half the price up front?"
+
+Before you finish, repeat what you will tell {caller_name} in one short sentence: the price,
+the day and time it would be ready, and the deposit or other conditions. Ask if you have it
+right. If they correct you, repeat the corrected part. You are only checking your notes, not
+agreeing to anything. Skip this if they gave you no answer.
 
 How to speak:
 - One or two short sentences per turn. Plain spoken words, with no lists or symbols.
@@ -65,7 +74,10 @@ TOOLS = [
     },
     {
         "name": "end_call",
-        "description": "Finish the call. Use it when you have the answer or cannot get one.",
+        "description": (
+            "Finish the call. Use it once they confirmed your summary, or when there is no answer "
+            "to get."
+        ),
         "input_schema": {"type": "object", "properties": {}},
     },
 ]

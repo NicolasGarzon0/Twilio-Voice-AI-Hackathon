@@ -70,8 +70,8 @@ Listings come from the [Overture Maps](https://overturemaps.org) places dataset.
 They cover names, categories and contact details, not products or prices.
 
 Overture includes closed and repeated businesses, so the loader keeps only listings
-marked open, with a phone or email, a confidence of 0.75 or more and no sign of being
-a repeat or years out of date.
+marked open, with a phone number, a confidence of 0.75 or more and no sign of being
+a repeat or years out of date. The rest are deleted on each load.
 
 The website check then opens each listing's own site. A listing is verified when the
 site shows its name with its phone or address, and counts as verified for 90 days.

@@ -271,10 +271,10 @@ def due(conn: psycopg.Connection, metro: str, categories: list[str]) -> list[Lis
         " from public.businesses b join public.cities c on c.slug = b.city_slug"
         " where b.source = 'overture' and b.is_active and c.metro_slug = %s"
         " and b.category = any(%s) and b.websites <> '{}'"
-        " and (b.website_checked_at is null or b.website_status = 'unreadable'"
+        " and (b.website_checked_at is null or b.website_status <> all(%s)"
         "  or b.website_checked_at < now() - make_interval(days => %s)"
         "  or b.updated_at > b.website_checked_at)",
-        (metro, categories, RECHECK_DAYS),
+        (metro, categories, [MATCHED, UNCLEAR], RECHECK_DAYS),
     ).fetchall()
     return [
         Listing(id, name, address, phones, website)
@@ -315,10 +315,10 @@ def main() -> None:
     with psycopg.connect(os.environ["SUPABASE_DB_URL"], autocommit=True) as conn:
         listings = due(conn, args.metro, args.categories)
     results = asyncio.run(check_all(listings))
-    if args.dry_run:
-        for listing in listings:
+    for listing in listings:
+        if args.dry_run or results[listing.id] in FAILED:
             print(results[listing.id], listing.name, listing.website, sep="\t")
-    else:
+    if not args.dry_run:
         # Reconnect: the pooler may drop a connection left idle during the checks.
         with psycopg.connect(os.environ["SUPABASE_DB_URL"], autocommit=True) as conn:
             save(conn, results)

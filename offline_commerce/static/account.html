@@ -5,51 +5,106 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="config" content="{{config}}" />
     <title>Ringaround</title>
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/static/account.css" />
     <script src="/static/vendor/supabase-js-2.121.0.js" defer></script>
     <script src="/static/account.js" type="module"></script>
   </head>
   <body>
     <header>
-      <svg class="dial" viewBox="0 0 400 400" role="img" aria-label="Ringaround">
-        <mask id="holes">
-          <circle cx="200" cy="200" r="192" fill="#fff"/>
-          <g fill="#000"><circle cx="270.0" cy="78.8" r="27"/><circle cx="200.0" cy="60.0" r="27"/><circle cx="130.0" cy="78.8" r="27"/><circle cx="78.8" cy="130.0" r="27"/><circle cx="60.0" cy="200.0" r="27"/><circle cx="78.8" cy="270.0" r="27"/><circle cx="130.0" cy="321.2" r="27"/><circle cx="200.0" cy="340.0" r="27"/><circle cx="270.0" cy="321.2" r="27"/><circle cx="321.2" cy="270.0" r="27"/></g>
-        </mask>
-        <g class="digits"><text x="270.0" y="78.8">1</text><text x="200.0" y="60.0">2</text><text x="130.0" y="78.8">3</text><text x="78.8" y="130.0">4</text><text x="60.0" y="200.0">5</text><text x="78.8" y="270.0">6</text><text x="130.0" y="321.2">7</text><text x="200.0" y="340.0">8</text><text x="270.0" y="321.2">9</text><text x="321.2" y="270.0">0</text></g>
-        <g id="dial-plate"><circle cx="200" cy="200" r="192" mask="url(#holes)"/></g>
-        <rect class="stop" x="312" y="194" width="86" height="12" rx="6"/>
-        <circle class="card" cx="200" cy="200" r="92"/>
-        <text class="name" x="200" y="200">Ringaround</text>
+      <p class="brand"><img src="/static/icon.svg" alt="" width="40" height="40" />Ringaround</p>
+      <p class="pitch">Find the shops that only pick up the phone.</p>
+      <p class="detail">Ask your AI assistant for a cake, a haircut, a tire or a bouquet. Ringaround finds local businesses that can help.</p>
+      <svg class="street" viewBox="0 0 640 410" preserveAspectRatio="xMidYMax" aria-hidden="true">
+        <clipPath id="eye"><circle r="19"/></clipPath>
+        <g class="shop bakery">
+          <path class="white" d="M48 200v-46a32 32 0 0 1 8-62 42 42 0 0 1 78 0 32 32 0 0 1 8 62v46z"/>
+          <path class="ink-line" d="M76 172v-20M95 172v-26M114 172v-20"/>
+          <path class="white" d="M20 200h150v210h-150z"/>
+          <path class="leaf" d="M12 192h27.6667v26a13.8333 13.8333 0 0 1-27.6667 0zM67.3333 192h27.6667v26a13.8333 13.8333 0 0 1-27.6667 0zM122.667 192h27.6667v26a13.8333 13.8333 0 0 1-27.6667 0z"/><path class="mint" d="M39.6667 192h27.6667v26a13.8333 13.8333 0 0 1-27.6667 0zM95 192h27.6667v26a13.8333 13.8333 0 0 1-27.6667 0zM150.333 192h27.6667v26a13.8333 13.8333 0 0 1-27.6667 0z"/>
+          <g class="eye" transform="translate(69 276)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <g class="eye" transform="translate(121 276)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <path class="ink" d="M65 322h60a30 34 0 0 1-60 0z"/><path class="mint" d="M78 346a24 24 0 0 1 34 0 30 34 0 0 1-34 0z"/>
+        </g>
+        <g class="shop barber">
+          <path class="leaf" d="M192 124a16 16 0 0 1 16-16h98a16 16 0 0 1 16 16v286h-130z"/>
+          <rect class="white" x="330" y="236" width="20" height="92" rx="10"/><path class="leaf" d="M330 262l20-14v14l-20 14zM330 290l20-14v14l-20 14zM330 318l20-14v14l-20 9z"/>
+          <path class="white" d="M184 132h29.2v26a14.6 14.6 0 0 1-29.2 0zM242.4 132h29.2v26a14.6 14.6 0 0 1-29.2 0zM300.8 132h29.2v26a14.6 14.6 0 0 1-29.2 0z"/><path class="mint" d="M213.2 132h29.2v26a14.6 14.6 0 0 1-29.2 0zM271.6 132h29.2v26a14.6 14.6 0 0 1-29.2 0z"/>
+          <g class="eye" transform="translate(232 216)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <g class="eye" transform="translate(282 216)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <path class="white" d="M257 262c-8-12-26-12-32 0-5 9-14 10-20 4 2 20 38 28 52 10 14 18 50 10 52-10-6 6-15 5-20-4-6-12-24-12-32 0z"/>
+          <path class="ink" d="M229 410v-74a28 28 0 0 1 56 0v74z"/><circle class="white" cx="274" cy="374" r="4"/>
+        </g>
+        <g class="shop garage">
+          <circle class="ink" cx="436" cy="190" r="52"/><circle class="mint" cx="436" cy="190" r="29"/><circle class="ink" cx="436" cy="190" r="9"/>
+          <path class="mint" d="M364 246a12 12 0 0 1 12-12h120a12 12 0 0 1 12 12v164h-144z"/>
+          <g class="eye" transform="translate(410 276)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <g class="eye" transform="translate(462 276)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <path class="ink" d="M382 410v-84a12 12 0 0 1 12-12h84a12 12 0 0 1 12 12v84z"/>
+          <path class="white" d="M392 324h26v18h-26zM423 324h26v18h-26zM454 324h26v18h-26zM392 347h26v18h-26zM423 347h26v18h-26zM454 347h26v18h-26z"/>
+        </g>
+        <g class="shop florist">
+          <path class="ink-line" d="M545 128V168"/><circle class="white" cx="545" cy="115" r="11"/><circle class="white" cx="557" cy="124" r="11"/><circle class="white" cx="553" cy="138" r="11"/><circle class="white" cx="537" cy="138" r="11"/><circle class="white" cx="533" cy="124" r="11"/><circle class="ink" cx="545" cy="128" r="7"/><path class="ink-line" d="M578 104V168"/><circle class="white" cx="578" cy="91" r="11"/><circle class="white" cx="590" cy="100" r="11"/><circle class="white" cx="586" cy="114" r="11"/><circle class="white" cx="570" cy="114" r="11"/><circle class="white" cx="566" cy="100" r="11"/><circle class="ink" cx="578" cy="104" r="7"/><path class="ink-line" d="M610 134V168"/><circle class="white" cx="610" cy="121" r="11"/><circle class="white" cx="622" cy="130" r="11"/><circle class="white" cx="618" cy="144" r="11"/><circle class="white" cx="602" cy="144" r="11"/><circle class="white" cx="598" cy="130" r="11"/><circle class="ink" cx="610" cy="134" r="7"/>
+          <path class="white" d="M520 160h116v250h-116z"/>
+          <path class="leaf" d="M514 160h25.2v26a12.6 12.6 0 0 1-25.2 0zM564.4 160h25.2v26a12.6 12.6 0 0 1-25.2 0zM614.8 160h25.2v26a12.6 12.6 0 0 1-25.2 0z"/><path class="mint" d="M539.2 160h25.2v26a12.6 12.6 0 0 1-25.2 0zM589.6 160h25.2v26a12.6 12.6 0 0 1-25.2 0z"/>
+          <g class="eye" transform="translate(553 238)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <g class="eye" transform="translate(603 238)"><circle class="white" r="19"/><circle class="pupil" r="9"/><g clip-path="url(#eye)"><g class="blind"><path class="shutter" d="M-22-22h44v44h-44z"/><path class="slats" d="M-22-10h44M-22 0h44M-22 10h44"/></g></g><circle class="rim" r="19"/></g>
+          <path class="grin" d="M560 276q18 18 36 0"/>
+          <path class="leaf" d="M550 410v-70a28 28 0 0 1 56 0v70z"/><circle class="white" cx="595" cy="374" r="4"/>
+        </g>
       </svg>
-      <p>Your AI assistant finds local businesses for you, even the ones that only pick up the phone.</p>
     </header>
 
     <main>
       <p id="loading" role="status">Loading</p>
       <p id="problem" class="problem" role="alert" hidden></p>
 
-      <form id="signup" hidden>
+      <form id="signup" novalidate hidden>
         <h1 id="signup-title">Create your account</h1>
-        <label>Full name <input name="full_name" autocomplete="name" maxlength="120" required /></label>
-        <label>Mobile number <input name="phone" type="tel" autocomplete="tel" placeholder="(602) 555-0100" required /></label>
-        <label>Your city <select name="metro_slug" required></select></label>
+        <div class="field">
+          <label for="signup-full_name">Full name</label>
+          <input id="signup-full_name" name="full_name" autocomplete="name" maxlength="120" aria-describedby="signup-full_name-note" required />
+          <p class="note" id="signup-full_name-note" data-hint=""></p>
+        </div>
+        <div class="field">
+          <label for="signup-phone">Mobile number</label>
+          <input id="signup-phone" name="phone" type="tel" autocomplete="tel" placeholder="(602) 555-0100" aria-describedby="signup-phone-note" required />
+          <p class="note" id="signup-phone-note" data-hint=""></p>
+        </div>
+        <div class="field">
+          <label for="signup-metro">Your city</label>
+          <select id="signup-metro" name="metro_slug" required></select>
+        </div>
         <fieldset id="credentials">
-          <label>Email <input name="email" type="email" autocomplete="email" required /></label>
-          <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" required />
-            <small>At least 8 characters</small>
-          </label>
+          <div class="field">
+            <label for="signup-email">Email</label>
+            <input id="signup-email" name="email" type="email" autocomplete="email" aria-describedby="signup-email-note" required />
+            <p class="note" id="signup-email-note" data-hint=""></p>
+          </div>
+          <div class="field">
+            <label for="signup-password">Password</label>
+            <div class="password"><input id="signup-password" name="password" type="password" autocomplete="new-password" minlength="8" aria-describedby="signup-password-note" required /><button type="button" class="reveal" aria-label="Show password">Show</button></div>
+            <p class="note" id="signup-password-note" data-hint="At least 8 characters">At least 8 characters</p>
+          </div>
         </fieldset>
         <button type="submit" id="signup-submit">Create account</button>
-        <button type="button" class="quiet" id="to-signin">I already have an account</button>
+        <p class="switch" id="signin-switch">Already have an account? <button type="button" class="quiet" id="to-signin">Sign in</button></p>
       </form>
 
-      <form id="signin" hidden>
-        <h1>Sign in</h1>
-        <label>Email <input name="email" type="email" autocomplete="email" required /></label>
-        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+      <form id="signin" novalidate hidden>
+        <h1>Welcome back</h1>
+        <div class="field">
+          <label for="signin-email">Email</label>
+          <input id="signin-email" name="email" type="email" autocomplete="email" aria-describedby="signin-email-note" required />
+          <p class="note" id="signin-email-note" data-hint=""></p>
+        </div>
+        <div class="field">
+          <label for="signin-password">Password</label>
+          <div class="password"><input id="signin-password" name="password" type="password" autocomplete="current-password" aria-describedby="signin-password-note" required /><button type="button" class="reveal" aria-label="Show password">Show</button></div>
+          <p class="note" id="signin-password-note" data-hint=""></p>
+        </div>
         <button type="submit">Sign in</button>
-        <button type="button" class="quiet" id="to-signup">Create an account instead</button>
+        <p class="switch">New here? <button type="button" class="quiet" id="to-signup">Create an account</button></p>
       </form>
 
       <section id="consent" hidden>
@@ -67,8 +122,14 @@
 
       <section id="account" hidden>
         <h1>You're signed up</h1>
-        <p>Add this address as a custom connector in Claude, then choose Connect.</p>
-        <div class="address"><code id="mcp-url"></code><button type="button" id="copy">Copy</button></div>
+        <p>One thing left: add Ringaround to Claude.</p>
+        <ol>
+          <li>Copy this address.
+            <div class="address"><code id="mcp-url"></code><button type="button" id="copy">Copy</button></div>
+          </li>
+          <li>Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">Claude's connector settings</a>, add a custom connector and paste it in.</li>
+          <li>Choose Connect, then ask Claude to find a bakery near you.</li>
+        </ol>
         <button type="button" class="quiet" id="signout">Sign out</button>
       </section>
     </main>

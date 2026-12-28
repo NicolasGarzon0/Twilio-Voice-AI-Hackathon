@@ -59,7 +59,9 @@ async def answer(request: Request, contact: str) -> Response:
         url=phone.webhook("/twilio/relay").replace("http", "ws", 1),
         hints=row["business_name"].replace(",", " "),
         turn_detection=True,
-        # Keep amounts as spoken. "Half up front" was once recorded as 0.5.
+        # Longest wait, in milliseconds, when it is unsure they finished. 2000 felt slow.
+        speechTimeout=1500,
+        # Keep amounts as spoken. Formatting turned "half up front" into "0.5 up front".
         deepgram_smart_format=False,
         # Unfinished speech shows that a long recording is still talking.
         partial_prompts=True,

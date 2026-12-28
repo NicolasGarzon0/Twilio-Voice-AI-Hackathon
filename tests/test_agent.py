@@ -265,6 +265,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
 
         twiml = (await post(call["Url"])).text
         assert f'value="{contact}"' in twiml and 'url="ws://127.0.0.1:8765/twilio/relay"' in twiml
+        assert 'deepgramSmartFormat="false"' in twiml
 
         async with on_the_phone(contact) as line:
             await say(line, "Hello, Vendor.")

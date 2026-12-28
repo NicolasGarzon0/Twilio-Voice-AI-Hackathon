@@ -12,7 +12,14 @@ from dataclasses import dataclass
 import anthropic
 
 from offline_commerce.agent import claude
-from offline_commerce.agent.brief import BRAND, RULES, Brief
+from offline_commerce.agent.brief import (
+    BRAND,
+    ORDER_RULE,
+    QUOTE_RULE,
+    RULES,
+    Brief,
+    dollars,
+)
 from offline_commerce.agent.store import Line
 
 log = logging.getLogger(__name__)
@@ -27,16 +34,10 @@ for a customer named {caller_name}. What you write is spoken aloud.
 {request}
 </request>
 
-Find out whether they can do this, the total price, when it would be ready, and any
-conditions such as a deposit. Ask one thing at a time and skip what they already told you.
+{task}
 
 What you hear is a phone transcription, and it gets numbers and days wrong. If an answer is
 unclear, or a day or an amount does not fit, ask about it instead of guessing.
-
-Before you finish, repeat what you will tell {caller_name} in one short sentence: the price,
-the day and time it would be ready, and the deposit or other conditions. Ask if you have it
-right. If they correct you, repeat the corrected part. You are only checking your notes, not
-agreeing to anything. Skip this if they gave you no answer.
 
 How to speak:
 - One or two short sentences per turn. Plain spoken words, with no lists or symbols.
@@ -50,6 +51,34 @@ When it is not a person talking to you:
 - Asked to hold, or hold music or messages: call wait.
 
 {rules}"""
+
+QUOTE_TASK = """\
+Find out whether they can do this, the total price, when it would be ready, and any
+conditions such as a deposit. Ask one thing at a time and skip what they already told you.
+
+Before you finish, repeat what you will tell {caller_name} in one short sentence: the price,
+the day and time it would be ready, and the deposit or other conditions. Ask if you have it
+right. If they correct you, repeat the corrected part. You are only checking your notes, not
+agreeing to anything. Skip this if they gave you no answer."""
+
+ORDER_TASK = """\
+They already gave a quote on an earlier call. {caller_name} approved it, and you are calling back
+to place the order on exactly these terms:
+
+<approved>
+{terms}
+</approved>
+
+First say that you are calling back to place an order {caller_name} got a quote for, and what
+it is for. Then state the approved price, ready time and conditions in one sentence, and ask if
+that still works.
+
+- If it does, call accept_offer with the full price they gave, taxes and fees included. It places
+  the order in fixed words and asks them to confirm. If they need a name, it is {caller_name}.
+- If anything is different, even slightly, do not accept. Ask for the new price, ready time and
+  conditions, repeat them once to check, say you will ask {caller_name}, and finish the call.
+- After accepting, wait until they confirm that they have the order. Ask if the customer needs
+  an order number or anything else for pickup, then finish the call."""
 
 OUT_OF_TIME = "\n\nTime is almost up. In this turn, thank them and call end_call."
 
@@ -79,6 +108,31 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
 ]
+
+ACCEPT_OFFER = {
+    "name": "accept_offer",
+    "description": (
+        "Place the order. Use it once the business said on this call that the approved terms "
+        "still work. The words that place the order are said for you."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "total_price": {
+                "type": "number",
+                "description": "The full price in dollars they gave on this call",
+            },
+            "same_terms": {
+                "type": "boolean",
+                "description": (
+                    "False if the item, ready time, deposit or any condition differs from what "
+                    "was approved, or something was added"
+                ),
+            },
+        },
+        "required": ["total_price", "same_terms"],
+    },
+}
 
 # Signs of a machine. Introducing ourselves to one would waste the call.
 RECORDING = re.compile(
@@ -110,7 +164,12 @@ class HangUp:
     pass
 
 
-Action = Say | PressKeys | Wait | HangUp
+@dataclass(frozen=True)
+class AcceptOffer:
+    """The order is about to be placed. Carried out before the words are spoken."""
+
+
+Action = Say | PressKeys | Wait | HangUp | AcceptOffer
 
 
 class CallAgent:
@@ -132,12 +191,24 @@ class CallAgent:
         digits = callback_number[-10:]
         spoken = ", ".join(" ".join(part) for part in (digits[:3], digits[3:6], digits[6:]))
         self.goodbye = f"You can reach us at {spoken}. Goodbye."
+        self.order = brief.order
+        if self.order:
+            task = ORDER_TASK.format(caller_name=brief.caller_name, terms=self.order.terms)
+            self.acceptance = (
+                f"Then {brief.caller_name} would like to go ahead with the order, for "
+                f"{dollars(self.order.approved_price)} in total. Can you confirm you have it?"
+            )
+            self.not_yet = f"I have to check that with {brief.caller_name} first."
+        else:
+            task = QUOTE_TASK.format(caller_name=brief.caller_name)
+        self.tools = [*TOOLS, ACCEPT_OFFER] if self.order else TOOLS
         self.system = SYSTEM.format(
             brand=BRAND,
             business=brief.business,
             caller_name=brief.caller_name,
             request=brief.request,
-            rules=RULES,
+            task=task,
+            rules=RULES.format(task_rule=ORDER_RULE if self.order else QUOTE_RULE),
         )
         self.client = claude.client(timeout=8, max_retries=1)
         self.started = time.monotonic()
@@ -187,7 +258,8 @@ class CallAgent:
                         block["text"] = self.last_line.body
                 return
 
-    async def _think(self) -> None:
+    async def _think(self, refused: bool = False) -> None:
+        """Take a turn. `refused` means that an offer was just refused in this one."""
         out_of_time = time.monotonic() - self.started > WRAP_UP_SECONDS
         said = ""
         calls = []
@@ -199,7 +271,7 @@ class CallAgent:
                 thinking={"type": "disabled"},
                 output_config={"effort": "low"},
                 system=self.system + (OUT_OF_TIME if out_of_time else ""),
-                tools=TOOLS,
+                tools=self.tools,
                 messages=self.messages,
             ) as stream:
                 async for text in stream.text_stream:
@@ -230,17 +302,51 @@ class CallAgent:
         elif said:
             await self.act(Say("", last=True))
         for call in calls:
-            await self._use(call)
+            await self._use(call, refused)
+            if call.name == "accept_offer":
+                break  # Hanging up now would cut off their answer.
 
-    async def _use(self, call: anthropic.types.ToolUseBlock) -> None:
+    def _refusal(self, call: anthropic.types.ToolUseBlock) -> str | None:
+        """Why an offer cannot be accepted. Checked here, so it never depends on the model."""
+        price = call.input.get("total_price")
+        if not isinstance(price, int | float) or not 0 <= price <= self.order.approved_price:
+            problem = f"The customer approved {dollars(self.order.approved_price)} at most."
+        elif call.input.get("same_terms") is not True:
+            problem = "The customer has not approved the new terms."
+        else:
+            return None
+        return (
+            f"Not accepted, and nothing was said. {problem} Make sure you have the new price, "
+            "ready time and conditions, say you will ask the customer, and finish the call."
+        )
+
+    async def _use(self, call: anthropic.types.ToolUseBlock, refused: bool) -> None:
         if call.name == "end_call":
             await self.finish()
         elif call.name == "wait":
             await self.act(Wait())
+        elif call.name == "accept_offer":
+            if self._refusal(call):
+                if refused:
+                    self._remember(self.not_yet)
+                    await self.act(Say(self.not_yet, last=True))
+                    await self.finish()
+                else:
+                    await self._think(refused=True)
+                return
+            await self.act(AcceptOffer())
+            self._remember(self.acceptance)
+            await self.act(Say(self.acceptance, last=True, interruptible=False))
         else:
             digits = re.sub(r"[^0-9*#]", "", str(call.input.get("digits", "")))
             if digits:
                 await self.act(PressKeys(digits))
+
+    def _result(self, call: anthropic.types.ToolUseBlock) -> str:
+        if call.name != "accept_offer":
+            return "Done."
+        # If they start talking first, the words are never said and it has to be called again.
+        return self._refusal(call) or "Allowed. The order is placed once you have said so."
 
     def _remember(self, said: str, calls: Iterable[anthropic.types.ToolUseBlock] = ()) -> None:
         content: list[dict] = []
@@ -257,7 +363,7 @@ class CallAgent:
         self.messages.append({"role": "assistant", "content": content})
         if calls:
             results = [
-                {"type": "tool_result", "tool_use_id": call.id, "content": "Done."}
+                {"type": "tool_result", "tool_use_id": call.id, "content": self._result(call)}
                 for call in calls
             ]
             self.messages.append({"role": "user", "content": results})

@@ -7,7 +7,8 @@ An MCP server that lets Claude find local businesses, including the ones you can
 only reach by phone. Built for the Twilio Voice AI Hackathon.
 
 In this repo today: sign up, pick a metro area, connect Claude, search real businesses
-in the Phoenix metro, and an AI agent that calls them for a quote. The agent
+in the Phoenix metro, and an AI agent that calls them for a quote and calls
+back to order the one you approve. The agent
 stays off until its keys are set, and never reaches a real business until that is
 turned on too.
 
@@ -21,7 +22,7 @@ turned on too.
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
-| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `cancel_request` |
+| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `place_order`, `cancel_request` |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
 Supabase Auth is the OAuth server. Claude registers itself, Supabase sends the
@@ -41,7 +42,18 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
 4. When the call ends, `review.py` has a stronger model read the transcript and save the
    quote. `get_request` returns it.
 
-The agent collects quotes. It never places an order.
+## How an order works
+
+1. Claude shows the person one exact quote and, after a yes, calls `place_order` with the
+   price they approved. `open_order` allows one order per request.
+2. The agent calls the number that gave the quote and asks if the terms still hold. It can only
+   accept through `accept_offer`, where code refuses a higher price or changed terms and says
+   fixed words to place the order.
+3. The review records the confirmation. If the terms changed, nothing is ordered and the new
+   terms come back as a quote that can be approved. If the call dropped after the agent
+   accepted, the result is `unclear` and nothing else can be ordered for that request.
+
+The agent never pays or gives payment details. The person pays the business directly.
 
 ### Rules it enforces
 
@@ -70,6 +82,8 @@ terminal. It needs only `ANTHROPIC_API_KEY`:
 ```bash
 uv run python -m offline_commerce.agent.rehearse "a dozen cupcakes" --needed-by "Friday noon"
 ```
+
+Add `--order-at 40 --ready-by "Friday at 10"` to rehearse the call that places the order.
 
 Open <http://127.0.0.1:8000>. Run the tests with `uv run --group ingest pytest`.
 

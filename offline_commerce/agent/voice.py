@@ -18,7 +18,15 @@ from twilio.twiml.voice_response import Connect, Gather, VoiceResponse
 
 from offline_commerce.agent import phone, review, store
 from offline_commerce.agent.brief import BRAND, Brief
-from offline_commerce.agent.conversation import Action, CallAgent, HangUp, PressKeys, Say, Wait
+from offline_commerce.agent.conversation import (
+    AcceptOffer,
+    Action,
+    CallAgent,
+    HangUp,
+    PressKeys,
+    Say,
+    Wait,
+)
 from offline_commerce.agent.store import Line, now
 from offline_commerce.config import settings
 
@@ -129,8 +137,8 @@ async def inbound(request: Request) -> Response:
         menu = Gather(num_digits=1, action=phone.webhook("/twilio/voice/inbound"))
         menu.say(
             f"Hello, this is {BRAND}. We are an AI assistant that calls local businesses to get "
-            "quotes for customers. To stop calls from us, press 1. Otherwise, there is "
-            "nothing you need to do."
+            "quotes and place orders for customers. To stop calls from us, press 1. Otherwise, "
+            "there is nothing you need to do."
         )
         response.append(menu)
         response.say("Thank you. Goodbye.")
@@ -243,6 +251,9 @@ class Call:
                 await self.websocket.send_json({"type": "sendDigits", "digits": digits})
             case Wait():
                 self.patience = HOLD_PATIENCE
+            case AcceptOffer():
+                # Saved before it is said, so a dropped call never hides a possible order.
+                await store.update_order(self.contact_id, accepted_at=now())
             case HangUp():
                 self.ending = True
                 await asyncio.sleep(max(0, self.speaking_until - time.monotonic()))

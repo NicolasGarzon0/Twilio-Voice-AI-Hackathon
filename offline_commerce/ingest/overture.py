@@ -4,7 +4,7 @@
 
 Overture is an open dataset of places published monthly on public S3, so this
 needs no API key. Re-running is safe: rows are updated in place, and listings
-that disappeared from the source are marked inactive rather than deleted.
+that no longer pass the filters or left the source are deleted.
 """
 
 import argparse
@@ -107,8 +107,9 @@ def to_business(
         return None, "low confidence"
     if city is None:
         return None, "outside listed cities"
-    if not (phones or emails):
-        return None, "no phone or email"
+    # The agent reaches businesses by call and text only.
+    if not phones:
+        return None, "no phone"
     if is_stale(place, as_of):
         return None, "stale record"
 
@@ -203,7 +204,7 @@ def read_places(bucket: fs.S3FileSystem, release: str, bbox: tuple) -> Iterator[
 
 
 def save(conn: psycopg.Connection, metro: str, release: str, rows: list[Business]) -> int:
-    """Upsert the rows and return how many vanished listings were retired."""
+    """Upsert the rows and return how many other listings were deleted."""
     columns = ", ".join(FIELDS)
     updates = ", ".join(f"{f} = excluded.{f}" for f in FIELDS if f != "source_id")
     current = ", ".join(f"b.{f}" for f in FIELDS)
@@ -241,14 +242,13 @@ def save(conn: psycopg.Connection, metro: str, release: str, rows: list[Business
             params,
         )
         cur.execute(
-            "update public.businesses b set is_active = false, updated_at = now()"
-            f" where source = 'overture' and is_active and {in_metro}"
+            f"delete from public.businesses b where source = 'overture' and {in_metro}"
             " and not exists (select 1 from incoming i where i.source_id = b.source_id)",
             params,
         )
-        retired = cur.rowcount
-    conn.execute("analyze public.businesses")
-    return retired
+        deleted = cur.rowcount
+    conn.execute("vacuum analyze public.businesses")
+    return deleted
 
 
 def main() -> None:
@@ -279,8 +279,8 @@ def main() -> None:
         rows, outcomes = select_businesses(
             read_places(bucket, release, bbox), city_by_name, date.fromisoformat(release[:10])
         )
-        retired = save(conn, args.metro, release, rows)
-    print(json.dumps({"release": release, **outcomes, "retired": retired}, indent=2))
+        deleted = save(conn, args.metro, release, rows)
+    print(json.dumps({"release": release, **outcomes, "deleted": deleted}, indent=2))
 
 
 if __name__ == "__main__":

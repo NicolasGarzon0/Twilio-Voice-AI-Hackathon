@@ -57,7 +57,7 @@ def test_keeps_what_the_agent_needs():
         ({"confidence": 0.7}, "low confidence"),
         ({"addresses": [{"locality": "Tempe", "region": "US-CA"}]}, "outside listed cities"),
         ({"addresses": None}, "outside listed cities"),
-        ({"phones": None, "websites": ["https://a.example"]}, "no phone or email"),
+        ({"phones": None, "emails": ["a@a.example"]}, "no phone"),
         ({"sources": [source("Microsoft", "2014-03-23")]}, "stale record"),
     ],
 )
@@ -93,7 +93,7 @@ def test_repeats_and_closed_twins_are_dropped():
     assert outcomes == {"closed": 1, "also listed as closed": 1, "duplicate": 1, "loaded": 3}
 
 
-def test_reload_updates_and_retires_listings(db):
+def test_reload_updates_and_deletes_listings(db):
     db.execute("insert into metros values ('test', 'Test', 0, 0, 1, 1) on conflict do nothing")
     db.execute(
         "insert into cities (slug, name, state, metro_slug, lat, lon)"
@@ -112,7 +112,7 @@ def test_reload_updates_and_retires_listings(db):
     try:
         assert load("Apple", "Bread") == 0
         assert load("Apple Two") == 1
-        assert listed() == [("Apple Two", True), ("Bread", False)]
+        assert listed() == [("Apple Two", True)]
         assert load("Apple Two", "Bread") == 0
         assert listed() == [("Apple Two", True), ("Bread", True)]
         with pytest.raises(SystemExit, match="looks incomplete"):

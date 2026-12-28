@@ -2,7 +2,12 @@ from datetime import date
 
 import pytest
 
-from offline_commerce.ingest.overture import save, select_businesses, to_business
+from offline_commerce.ingest.overture import (
+    save,
+    select_businesses,
+    to_business,
+    without_rejected,
+)
 
 CITIES = {("tempe", "AZ"): "tempe-az"}
 TODAY = date(2026, 12, 16)
@@ -91,6 +96,23 @@ def test_repeats_and_closed_twins_are_dropped():
     )
     assert {r.source_id for r in rows} == {"best", "other branch", "other shop"}
     assert outcomes == {"closed": 1, "also listed as closed": 1, "duplicate": 1, "loaded": 3}
+
+
+def test_rejected_listings_stay_out_until_something_changes(db):
+    [same, moved] = [
+        to_business(place(id="rejected", websites=[url]), CITIES, TODAY)[0]
+        for url in ("http://old.example", "http://new.example")
+    ]
+    db.execute(
+        "insert into rejected_listings values ('rejected', '{http://old.example}', 'gone', now())"
+    )
+    try:
+        assert without_rejected(db, [same]) == []
+        assert without_rejected(db, [moved]) == [moved]
+        db.execute("update rejected_listings set rejected_at = now() - interval '181 days'")
+        assert without_rejected(db, [same]) == [same]
+    finally:
+        db.execute("delete from rejected_listings where source_id = 'rejected'")
 
 
 def test_reload_updates_and_deletes_listings(db):

@@ -34,6 +34,7 @@ MIN_CONFIDENCE = 0.75
 # so an old date from them would never show up.
 DATED_SOURCES = {"Microsoft", "Foursquare"}
 MAX_AGE = timedelta(days=2 * 365)
+RETRY_REJECTED_DAYS = 180
 CLOSED = ("permanently_closed", "temporarily_closed")
 # Places nobody buys from: parks, churches, courthouses, mountains.
 EXCLUDED_ROOTS = {"community_and_government", "cultural_and_historic", "geographic_entities"}
@@ -203,6 +204,18 @@ def read_places(bucket: fs.S3FileSystem, release: str, bbox: tuple) -> Iterator[
         yield from batch.to_pylist()
 
 
+def without_rejected(conn: psycopg.Connection, rows: list[Business]) -> list[Business]:
+    """Leave out listings whose website failed, unless it changed or that was long ago."""
+    rejected = dict(
+        conn.execute(
+            "select source_id, websites from public.rejected_listings"
+            " where rejected_at > now() - make_interval(days => %s)",
+            (RETRY_REJECTED_DAYS,),
+        ).fetchall()
+    )
+    return [row for row in rows if rejected.get(row.source_id) != row.websites]
+
+
 def save(conn: psycopg.Connection, metro: str, release: str, rows: list[Business]) -> int:
     """Upsert the rows and return how many other listings were deleted."""
     columns = ", ".join(FIELDS)
@@ -279,7 +292,9 @@ def main() -> None:
         rows, outcomes = select_businesses(
             read_places(bucket, release, bbox), city_by_name, date.fromisoformat(release[:10])
         )
-        deleted = save(conn, args.metro, release, rows)
+        outcomes["loaded"] = len(kept := without_rejected(conn, rows))
+        outcomes["website failed before"] = len(rows) - len(kept)
+        deleted = save(conn, args.metro, release, kept)
     print(json.dumps({"release": release, **outcomes, "deleted": deleted}, indent=2))
 
 

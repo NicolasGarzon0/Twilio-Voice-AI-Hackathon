@@ -4,10 +4,12 @@ The name is a placeholder. It appears on the account pages, in the MCP server an
 in `production.env`.
 
 An MCP server that lets Claude find local businesses, including the ones you can
-only reach by phone or email. Built for the Twilio Voice AI Hackathon.
+only reach by phone. Built for the Twilio Voice AI Hackathon.
 
-Phase 1, in this repo today: sign up, pick a metro area, connect Claude, search real
-businesses in the Phoenix metro. Phase 2 adds the agent that contacts them.
+In this repo today: sign up, pick a metro area, connect Claude, search real businesses
+in the Phoenix metro, and an AI agent that calls them for a quote. The agent
+stays off until its keys are set, and never reaches a real business until that is
+turned on too.
 
 ## How it fits together
 
@@ -18,12 +20,36 @@ businesses in the Phoenix metro. Phase 2 adds the agent that contacts them.
 | Account pages | `offline_commerce/static/` | Sign up, choose a metro, approve Claude |
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
+| Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
+| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `cancel_request` |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
 Supabase Auth is the OAuth server. Claude registers itself, Supabase sends the
 person to `/oauth/consent`, and the token Claude receives is the same token used
-to query the database. Row level security therefore applies to every tool call,
-and the web service holds no privileged key.
+to query the database. Row level security therefore applies to everything a person
+reads. Only the agent uses the secret key, because Twilio's requests have no user.
+
+## How a call works
+
+1. Claude calls `request_quotes`. `open_contact`, in the database, checks every limit
+   and either opens the contact or says why not.
+2. Twilio places the call and, when someone answers, connects it to `/twilio/relay`
+   through [ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay).
+   Twilio converts between speech and text. We only exchange text.
+3. `conversation.py` decides what to say, with a fast Claude model. The introduction and
+   the goodbye are fixed words, so saying that it is an AI never depends on a model.
+4. When the call ends, `review.py` has a stronger model read the transcript and save the
+   quote. `get_request` returns it.
+
+The agent collects quotes. It never places an order.
+
+### Rules it enforces
+
+- Real businesses are called only on numbers Twilio identifies as landlines, because US
+  robocall rules (47 CFR 64.1200) cover AI voices and need prior consent for mobiles.
+- 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most.
+- 10 calls per person and 20 overall in 24 hours, which caps a day near $7.
+- Pressing 1 when calling back, or asking during a call, blocks a number for good.
 
 ## Run it locally
 
@@ -38,6 +64,13 @@ uv run --group ingest python -m offline_commerce.ingest.overture
 uv run uvicorn offline_commerce.app:app --reload
 ```
 
+To hear how the agent handles you without a phone or Twilio, play the business in a
+terminal. It needs only `ANTHROPIC_API_KEY`:
+
+```bash
+uv run python -m offline_commerce.agent.rehearse "a dozen cupcakes" --needed-by "Friday noon"
+```
+
 Open <http://127.0.0.1:8000>. Run the tests with `uv run --group ingest pytest`.
 
 ## Hosted setup
@@ -46,8 +79,27 @@ Open <http://127.0.0.1:8000>. Run the tests with `uv run --group ingest pytest`.
 needs one secret, `SUPABASE_DB_URL`: the session pooler connection string, with
 any special characters in the password percent-encoded.
 
-**Vercel.** Nothing to set. `production.env` holds the three public values the web
-service needs, and environment variables override it.
+**Vercel.** `production.env` holds the public values, and environment variables override
+it. The agent turns on once all five of these are set as sensitive variables for
+Production, followed by a redeploy:
+
+| Variable | Where to find it |
+| --- | --- |
+| `SUPABASE_SECRET_KEY` | Supabase, Project Settings, API Keys |
+| `ANTHROPIC_API_KEY` | Claude Console, API Keys |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio Console home page |
+| `TWILIO_PHONE_NUMBER` | The number you bought, as `+16025550100` |
+
+Also set `TEST_PHONE` to your own mobile. Calls meant for real listings go there until
+`CONTACT_REAL_BUSINESSES` is `true`.
+
+**Twilio.**
+
+1. Upgrade the account. Trials cannot use ConversationRelay.
+2. Accept the AI and ML features addendum, under Voice, Settings, Privacy & Security.
+3. Buy a US local number with voice.
+4. In the number's settings, point incoming calls to
+   `{PUBLIC_URL}/twilio/voice/inbound` as a POST webhook.
 
 **Supabase dashboard**, under Authentication:
 
@@ -61,8 +113,8 @@ service needs, and environment variables override it.
 
 ## Add a metro
 
-Add a row to `metros` and its cities to `cities` in a new migration, then run the
-pipeline with `--metro`. The dropdown reads from the database.
+Add a row to `metros`, with its time zone, and its cities to `cities` in a new
+migration, then run the pipeline with `--metro`. The dropdown reads from the database.
 
 ## Data
 

@@ -1,0 +1,102 @@
+"""Database access for the agent.
+
+Twilio's requests arrive with no signed in user, so these use the secret key, which
+bypasses row level security. Anything a person asks for goes through
+`offline_commerce.database` instead.
+"""
+
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import uuid4
+
+import httpx
+
+from offline_commerce.config import settings
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@dataclass
+class Line:
+    """One thing said on a call."""
+
+    speaker: Literal["agent", "business"]
+    body: str
+    id: str = field(default_factory=lambda: str(uuid4()))
+    created_at: str = field(default_factory=now)
+
+
+async def request(method: str, path: str, *, prefer: str = "", **kwargs: Any) -> list[dict]:
+    async with httpx.AsyncClient(base_url=f"{settings.supabase_url}/rest/v1", timeout=10) as client:
+        response = await client.request(
+            method,
+            path,
+            headers={
+                "apikey": settings.supabase_secret_key.get_secret_value(),
+                "Prefer": f"return=representation,{prefer}",
+            },
+            **kwargs,
+        )
+    response.raise_for_status()
+    return response.json() if response.content else []
+
+
+async def get_contact(**match: str) -> dict | None:
+    """The newest matching contact, with its request."""
+    rows = await request(
+        "GET",
+        "/contacts",
+        params={
+            "select": "*,requests(caller_name,item,details,needed_by)",
+            "order": "created_at.desc",
+            "limit": 1,
+            **{column: f"eq.{value}" for column, value in match.items()},
+        },
+    )
+    return rows[0] if rows else None
+
+
+async def update_contact(contact_id: str, *, only_if: Iterable[str] = (), **changes: Any) -> bool:
+    """Change a contact, optionally only while it has one of these statuses."""
+    params = {"id": f"eq.{contact_id}"}
+    if only_if:
+        params["status"] = f"in.({','.join(only_if)})"
+    return bool(await request("PATCH", "/contacts", params=params, json=changes))
+
+
+async def get_lines(contact_id: str) -> list[Line]:
+    rows = await request(
+        "GET",
+        "/messages",
+        params={
+            "contact_id": f"eq.{contact_id}",
+            "select": "speaker,body,id,created_at",
+            "order": "created_at",
+        },
+    )
+    return [Line(**row) for row in rows]
+
+
+async def save_line(contact_id: str, line: Line) -> None:
+    """Save a line, or its new wording."""
+    await request(
+        "POST",
+        "/messages",
+        params={"on_conflict": "id"},
+        prefer="resolution=merge-duplicates",
+        json={**asdict(line), "contact_id": contact_id},
+    )
+
+
+async def remember_number(number: str, **facts: Any) -> None:
+    await request(
+        "POST",
+        "/phone_numbers",
+        params={"on_conflict": "number"},
+        prefer="resolution=merge-duplicates",
+        json={"number": number, **facts},
+    )

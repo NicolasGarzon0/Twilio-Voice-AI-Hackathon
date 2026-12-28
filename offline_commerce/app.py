@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from offline_commerce.agent import voice
 from offline_commerce.config import settings
 from offline_commerce.mcp_server import mcp
 
@@ -18,7 +19,14 @@ mcp_app = mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
 
 app = FastAPI(lifespan=mcp_app.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-ACCOUNT_PAGE = (STATIC / "account.html").read_text()
+CONTACT_TERMS = (
+    "<p>When you ask it to, it can call businesses you pick. An AI assistant asks them"
+    " for a quote and shares your first name and your request. It cannot place an order or"
+    " spend money.</p>"
+    if settings.can_contact
+    else "<p>It cannot contact a business or spend money.</p>"
+)
+ACCOUNT_PAGE = (STATIC / "account.html").read_text().replace("{{contact-terms}}", CONTACT_TERMS)
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
@@ -51,6 +59,10 @@ def account_page() -> HTMLResponse:
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
+
+if settings.can_contact:
+    # Before the mounts below, because the last one answers every path.
+    app.include_router(voice.router)
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.mount("/", mcp_app)

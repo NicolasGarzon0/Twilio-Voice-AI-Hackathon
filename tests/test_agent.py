@@ -1,0 +1,509 @@
+"""The whole calling flow, with stand-ins for Twilio and Claude."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+import websockets
+from fastmcp import Client
+from fastmcp.client.auth import BearerAuth
+from twilio.http.response import Response
+from twilio.request_validator import RequestValidator
+
+from offline_commerce.agent import phone, tools, voice
+from offline_commerce.config import settings
+
+VENDOR, SECOND, LISTING, TEST_PHONE = (f"+1602555010{n}" for n in range(5, 9))
+SIGNER = RequestValidator("test-token")
+
+
+class FakeTwilio:
+    """Records what we ask of Twilio, and answers like it."""
+
+    is_async = True
+
+    def __init__(self):
+        self.requests = []
+        self.line_type = "landline"
+
+    async def request(self, method, url, params=None, data=None, **_):
+        self.requests.append((method, urlparse(url).path, dict(data or {})))
+        if "/PhoneNumbers/" in url:
+            return Response(200, json.dumps({"line_type_intelligence": {"type": self.line_type}}))
+        return Response(201, json.dumps({"sid": f"SID{time.monotonic_ns()}"}))
+
+    def sent(self, kind):
+        return [data for _, path, data in self.requests if path.endswith(f"/{kind}.json")]
+
+
+class FakeClaude:
+    """Gives scripted replies: text and tools for a call, a dict for structured output."""
+
+    def __init__(self):
+        self.script, self.requests = [], []
+
+
+claude_stub = FakeClaude()
+
+
+class ClaudeHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        claude_stub.requests.append(body)
+        turn = claude_stub.script.pop(0) if claude_stub.script else None
+        if turn is None:
+            self.reply(400, "application/json", b'{"type":"error","error":{"message":"no script"}}')
+            return
+        message = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": body["model"],
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        if not body.get("stream"):
+            message["content"] = [{"type": "text", "text": json.dumps(turn)}]
+            message["stop_reason"] = "end_turn"
+            self.reply(200, "application/json", json.dumps(message).encode())
+            return
+        text, *calls = turn if isinstance(turn, tuple) else (turn,)
+        events = [{"type": "message_start", "message": message}]
+        blocks = [({"type": "text", "text": ""}, {"type": "text_delta", "text": text})] * bool(text)
+        for name, arguments in calls:
+            blocks.append(
+                (
+                    {"type": "tool_use", "id": f"toolu_{name}", "name": name, "input": {}},
+                    {"type": "input_json_delta", "partial_json": json.dumps(arguments)},
+                )
+            )
+        for index, (block, delta) in enumerate(blocks):
+            events += [
+                {"type": "content_block_start", "index": index, "content_block": block},
+                {"type": "content_block_delta", "index": index, "delta": delta},
+                {"type": "content_block_stop", "index": index},
+            ]
+        stop = {"stop_reason": "tool_use" if calls else "end_turn", "stop_sequence": None}
+        events.append({"type": "message_delta", "delta": stop, "usage": {"output_tokens": 1}})
+        events.append({"type": "message_stop"})
+        stream = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        self.reply(200, "text/event-stream", stream.encode())
+
+    def reply(self, code, kind, content):
+        self.send_response(code)
+        self.send_header("content-type", kind)
+        self.send_header("content-length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def claude_server():
+    stub = ThreadingHTTPServer(("127.0.0.1", 8766), ClaudeHandler)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    yield
+    stub.shutdown()
+
+
+@pytest.fixture
+def claude():
+    claude_stub.__init__()
+    return claude_stub
+
+
+@pytest.fixture
+def twilio(monkeypatch):
+    fake = FakeTwilio()
+    monkeypatch.setattr(phone, "make_http_client", lambda: fake)
+    monkeypatch.setattr(voice, "CHARACTERS_PER_SECOND", 100_000)
+    monkeypatch.setattr(settings, "test_phone", None)
+    return fake
+
+
+@pytest.fixture
+def shops(db):
+    """Two vendors of ours and one real listing, by name."""
+
+    def clear():
+        db.execute(
+            "delete from requests where id in (select request_id from contacts where to_number"
+            " = any(%s))",
+            [[VENDOR, SECOND, LISTING, TEST_PHONE]],
+        )
+        db.execute("delete from phone_numbers where number like '+1602555010%'")
+        db.execute("delete from businesses where source_id like 'agent-%'")
+
+    clear()
+    rows = {}
+    for name, source, number in (
+        ("Vendor", "demo", VENDOR),
+        ("Second", "demo", SECOND),
+        ("Listing", "overture", LISTING),
+    ):
+        [rows[name]] = db.execute(
+            """
+            insert into businesses
+              (source, source_id, name, category, city_slug, lat, lon, phones, confidence)
+            select %s, 'agent-' || %s, %s, 'xylophone_tuner', slug, lat, lon, %s, 0.9
+            from cities where slug = 'tempe-az' returning id::text
+            """,
+            [source, name, name, [number]],
+        ).fetchone()
+    yield rows
+    clear()
+
+
+@pytest.fixture
+def midday(db):
+    """Make it noon in Phoenix, so opening hours never decide a test."""
+    set_local_hour(db, 12)
+    yield
+    db.execute("update metros set time_zone = 'America/Phoenix' where slug = 'phoenix'")
+
+
+def set_local_hour(db, hour):
+    offset = (hour - datetime.now(UTC).hour + 12) % 24 - 12
+    # POSIX zone names count westward.
+    db.execute("update metros set time_zone = %s where slug = 'phoenix'", [f"Etc/GMT{-offset:+d}"])
+
+
+def mcp(server, token):
+    return Client(f"{server}/mcp", auth=BearerAuth(token))
+
+
+async def ask(client, *business_ids, **arguments):
+    result = await client.call_tool(
+        "request_quotes",
+        {"business_ids": list(business_ids), "item": "a tuned xylophone", **arguments},
+    )
+    return result.structured_content
+
+
+async def results(client, request, **arguments):
+    result = await client.call_tool(
+        "get_request", {"request_id": request["request_id"], **arguments}
+    )
+    return result.structured_content
+
+
+async def post(url, **form):
+    async with httpx.AsyncClient(timeout=30) as client:
+        signature = SIGNER.compute_signature(url, form)
+        return await client.post(url, data=form, headers={"X-Twilio-Signature": signature})
+
+
+@asynccontextmanager
+async def on_the_phone(contact_id, **setup):
+    url = settings.public_url.replace("http", "ws", 1) + "/twilio/relay"
+    headers = {"X-Twilio-Signature": SIGNER.compute_signature(url, {})}
+    async with websockets.connect(url, additional_headers=headers, proxy=None) as line:
+        await send(line, "setup", customParameters={"contact": contact_id}, **setup)
+        yield line
+
+
+async def send(line, kind, **fields):
+    await line.send(json.dumps({"type": kind, **fields}))
+
+
+async def say(line, words):
+    await send(line, "prompt", voicePrompt=words, last=True)
+
+
+async def listen(line):
+    """What the agent says next, or the event that is not speech."""
+    said = ""
+    while True:
+        event = json.loads(await line.recv())
+        if event["type"] != "text":
+            return event
+        said += event["token"]
+        if event["last"]:
+            return said
+
+
+def contact_of(call):
+    return parse_qs(urlparse(call["Url"]).query)["contact"][0]
+
+
+REVIEW = {
+    "outcome": "quoted",
+    "summary": "They can do it Friday for $40.",
+    "price": 40,
+    "price_details": None,
+    "ready_by": "Friday",
+    "conditions": "Cash only",
+    "do_not_contact": False,
+}
+
+
+async def test_a_call_from_request_to_quote(server, connect, shops, twilio, claude, db):
+    claude.script = [
+        "Can you tune a xylophone, and what would it cost?",
+        ("Thank you so much.", ("end_call", {})),
+        REVIEW,
+    ]
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"], needed_by="Friday")
+        assert request["contacting"] == [{"business": "Vendor", "is_rehearsal": True}]
+        [call] = twilio.sent("Calls")
+        assert (call["To"], call["From"]) == (VENDOR, settings.twilio_phone_number)
+        contact = contact_of(call)
+
+        twiml = (await post(call["Url"])).text
+        assert f'value="{contact}"' in twiml and 'url="ws://127.0.0.1:8765/twilio/relay"' in twiml
+
+        async with on_the_phone(contact) as line:
+            await say(line, "Hello, Vendor.")
+            introduction = await listen(line)
+            assert "an AI assistant calling for Dana" in introduction
+            assert "being transcribed" in introduction
+            await say(line, "Yes it is.")
+            assert await listen(line) == "Can you tune a xylophone, and what would it cost?"
+            await say(line, "Forty dollars, Friday, cash only.")
+            assert await listen(line) == "Thank you so much."
+            assert "6 0 2, 5 5 5, 0 1 9 9" in await listen(line)
+            assert await listen(line) == {"type": "end"}
+        await post(call["StatusCallback"], CallStatus="completed")
+
+        # Reloading the listings can delete a business. What it said must stay.
+        db.execute("delete from businesses where id = %s", [shops["Vendor"]])
+        status = await results(client, request, include_transcripts=True)
+        assert status["all_finished"]
+        [result] = status["contacts"]
+        assert (result["business"], result["outcome"]) == ("Vendor", "quoted")
+        assert result["quote"]["price"] == 40
+        assert [said["speaker"] for said in result["transcript"]] == [
+            "business", "agent", "business", "agent", "business", "agent", "agent"
+        ]  # fmt: skip
+
+    spoken = claude.requests[0]
+    assert "Needed by: Friday" in spoken["system"]
+    assert spoken["messages"][0]["role"] == "user"
+
+
+async def test_an_interruption_rewrites_what_was_said(server, connect, shops, twilio, claude, db):
+    claude.script = ["We need it by Friday at noon.", "Sorry, go ahead."]
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+    contact = contact_of(twilio.sent("Calls")[0])
+    async with on_the_phone(contact) as line:
+        await say(line, "Hello.")
+        await listen(line)
+        await say(line, "Yes.")
+        await listen(line)
+        await send(
+            line, "interrupt", utteranceUntilInterrupt="We need it", durationUntilInterruptMs=1
+        )
+        await say(line, "Hold on.")
+        assert await listen(line) == "Sorry, go ahead."
+    heard = claude.requests[1]["messages"]
+    assert heard[-2]["content"][0]["text"] == "We need it"
+
+    # The line dropped, and Twilio connects again: the agent remembers the conversation.
+    claude.script = ["As I was saying."]
+    async with on_the_phone(contact, connectionType="reconnect") as line:
+        await say(line, "Are you there?")
+        assert await listen(line) == "As I was saying."
+    assert "We need it" in json.dumps(claude.requests[2]["messages"])
+
+
+async def test_menus_are_navigated_without_an_introduction(server, connect, shops, twilio, claude):
+    claude.script = [("", ("press_keys", {"digits": "2"}))]
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+    async with on_the_phone(contact_of(twilio.sent("Calls")[0])) as line:
+        await say(line, "Thank you for calling. For orders, press 2.")
+        assert await listen(line) == {"type": "sendDigits", "digits": "2"}
+        await say(line, "Orders, how can I help?")
+        assert "AI assistant" in await listen(line)
+
+
+async def test_silence_and_claude_failing(server, connect, shops, twilio, claude, monkeypatch):
+    monkeypatch.setattr(voice, "FIRST_WORDS", 0.1)
+    monkeypatch.setattr(voice, "PATIENCE", 0.3)
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"], shops["Second"])
+    first, second = map(contact_of, twilio.sent("Calls"))
+    async with on_the_phone(first) as line:
+        assert "AI assistant" in await listen(line)
+        assert "still there" in await listen(line)
+        assert "Goodbye" in await listen(line)
+        assert await listen(line) == {"type": "end"}
+    async with on_the_phone(second) as line:
+        await listen(line)
+        await say(line, "Yes, this is Second.")
+        assert "went wrong" in await listen(line)
+        assert await listen(line) == {"type": "end"}
+
+
+@pytest.mark.parametrize(
+    ("machine", "ending", "outcome"),
+    [
+        (None, "no-answer", "no_answer"),
+        (None, "failed", "failed"),
+        (None, "completed", "failed"),
+        ("machine_end_beep", "completed", "voicemail"),
+        ("machine_end_silence", "busy", "no_answer"),
+    ],
+)
+async def test_calls_nobody_answers(
+    server, connect, shops, twilio, claude, machine, ending, outcome
+):
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"])
+        [call] = twilio.sent("Calls")
+        if machine:
+            await post(call["AsyncAmdStatusCallback"], AnsweredBy=machine, CallSid="CA1")
+            hung_up = any(data == {"Status": "completed"} for *_, data in twilio.requests)
+            assert hung_up == (machine == "machine_end_beep")
+        await post(call["StatusCallback"], CallStatus=ending)
+        [contact] = (await results(client, request))["contacts"]
+        assert (contact["status"], contact["outcome"]) == ("finished", outcome)
+    assert claude.requests == []
+
+
+async def test_a_failed_review_is_tried_again(
+    server, connect, shops, twilio, claude, db, monkeypatch
+):
+    monkeypatch.setattr(tools, "REVIEW_SECONDS", 0)
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"])
+        [call] = twilio.sent("Calls")
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            await listen(line)
+        await post(call["StatusCallback"], CallStatus="completed")
+        claude.script = [REVIEW]
+        assert (await results(client, request))["contacts"][0]["outcome"] == "quoted"
+
+
+async def test_calling_back_to_opt_out(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client:
+        menu = await post(f"{server}/twilio/voice/inbound", From=VENDOR)
+        assert "press 1" in menu.text
+        await post(f"{server}/twilio/voice/inbound", From=VENDOR, Digits="1")
+        refused = await ask(client, shops["Vendor"])
+        assert "asked not to be contacted" in refused["not_contacted"][0]["reason"]
+    assert twilio.sent("Calls") == []
+
+
+async def test_asking_on_a_call_to_opt_out(
+    server, connect, shops, twilio, claude, midday, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Listing"])
+        [call] = twilio.sent("Calls")
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Do not call us again.")
+            await listen(line)
+        claude.script = [{**REVIEW, "outcome": "declined", "do_not_contact": True}]
+        await post(call["StatusCallback"], CallStatus="completed")
+        refused = await ask(client, shops["Listing"])
+        assert "asked not to be contacted" in refused["not_contacted"][0]["reason"]
+
+
+async def test_real_listings_are_only_reached_when_turned_on(
+    server, connect, shops, twilio, claude, midday, db, monkeypatch
+):
+    async with mcp(server, connect()) as client:
+
+        async def refusal():
+            answer = await ask(client, shops["Listing"])
+            return answer["not_contacted"][0]["reason"] if answer["not_contacted"] else None
+
+        assert "turned off" in await refusal()
+        monkeypatch.setattr(settings, "test_phone", TEST_PHONE)
+        assert (await ask(client, shops["Listing"]))["contacting"][0]["is_rehearsal"]
+        assert twilio.sent("Calls")[-1]["To"] == TEST_PHONE
+
+        monkeypatch.setattr(settings, "contact_real_businesses", True)
+        set_local_hour(db, 21)
+        assert "between 8 AM and 8 PM" in await refusal()
+        set_local_hour(db, 12)
+        assert await refusal() is None
+        assert twilio.sent("Calls")[-1]["To"] == LISTING
+        assert "already being contacted" in await refusal()
+
+        db.execute("update contacts set status = 'finished' where to_number = %s", [LISTING])
+        assert await refusal() is None
+        db.execute("update contacts set status = 'finished' where to_number = %s", [LISTING])
+        assert "twice in 24 hours" in await refusal()
+
+        db.execute("update phone_numbers set line_type = 'mobile' where number = %s", [LISTING])
+        assert "only allowed to business landlines" in await refusal()
+        db.execute("update businesses set is_active = false where id = %s", [shops["Listing"]])
+        assert "looks closed" in await refusal()
+
+
+async def test_requests_are_private_and_can_be_cancelled(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as owner, mcp(server, connect()) as stranger:
+        request = await ask(owner, shops["Vendor"])
+        for tool in ("get_request", "cancel_request"):
+            with pytest.raises(Exception, match="No such request"):
+                await stranger.call_tool(tool, {"request_id": request["request_id"]})
+        await owner.call_tool("cancel_request", {"request_id": request["request_id"]})
+        assert twilio.requests[-1][2] == {"Status": "completed"}
+        [call] = twilio.sent("Calls")
+        assert "<Hangup" in (await post(call["Url"])).text
+        await post(call["StatusCallback"], CallStatus="completed")
+        [contact] = (await results(owner, request))["contacts"]
+        assert contact["outcome"] == "cancelled"
+
+
+async def test_the_daily_limit(server, connect, shops, twilio, db):
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"])
+        db.execute(
+            """
+            insert into contacts
+              (request_id, business_name, to_number, is_rehearsal, status, outcome)
+            select %s, %s, %s, true, 'finished', 'no_answer' from generate_series(1, 9)
+            """,
+            [request["request_id"], "Vendor", VENDOR],
+        )
+        refused = await ask(client, shops["Second"])
+        assert "10 businesses in 24 hours" in refused["not_contacted"][0]["reason"]
+
+
+async def test_only_twilio_can_use_the_webhooks(server):
+    async with httpx.AsyncClient() as client:
+        for path in ("voice/inbound", "voice/relay-ended", "voice/answer?contact=1"):
+            assert (await client.post(f"{server}/twilio/{path}")).status_code == 403
+    with pytest.raises(websockets.InvalidStatus):
+        await websockets.connect(f"{server.replace('http', 'ws')}/twilio/relay", proxy=None)
+
+
+def test_approval_page_says_it_can_contact_businesses(server):
+    page = httpx.get(f"{server}/oauth/consent").text
+    assert "call businesses you pick" in page and "{{" not in page
+
+
+def test_without_keys_nothing_can_be_contacted():
+    code = """
+import asyncio, offline_commerce.app as a
+from offline_commerce.mcp_server import mcp
+print([t.name for t in asyncio.run(mcp.list_tools(run_middleware=False))])
+print("cannot contact" in mcp.instructions, "cannot contact" in a.ACCOUNT_PAGE)
+print(any("twilio" in getattr(r, "path", "") for r in a.app.routes))
+"""
+    environment = {**os.environ, "TWILIO_AUTH_TOKEN": ""}
+    output = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=environment, check=True
+    ).stdout
+    assert "search_businesses" in output and "request_quotes" not in output
+    assert output.splitlines()[1:] == ["True True", "False"]

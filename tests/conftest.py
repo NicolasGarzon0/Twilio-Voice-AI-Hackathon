@@ -28,6 +28,14 @@ status = json.loads(
 os.environ["PUBLIC_URL"] = f"http://127.0.0.1:{PORT}"
 os.environ["SUPABASE_URL"] = status["API_URL"]
 os.environ["SUPABASE_PUBLISHABLE_KEY"] = status["PUBLISHABLE_KEY"]
+os.environ["SUPABASE_SECRET_KEY"] = status["SECRET_KEY"]
+# Stand-ins. Nothing in the tests reaches Twilio or Claude.
+os.environ["ANTHROPIC_API_KEY"] = "test"
+os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:8766"
+os.environ["TWILIO_ACCOUNT_SID"] = "ACtest"
+os.environ["TWILIO_AUTH_TOKEN"] = "test-token"
+os.environ["TWILIO_PHONE_NUMBER"] = "+16025550199"
+os.environ["CONTACT_REAL_BUSINESSES"] = "false"
 
 
 @pytest.fixture

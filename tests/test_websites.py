@@ -111,6 +111,18 @@ async def test_a_failed_connection_is_only_gone_when_the_domain_is(monkeypatch, 
         assert (await check(client, SHOP))[0] == verdict
 
 
+async def test_one_failure_is_not_enough(monkeypatch):
+    verdicts = iter(["gone", "matched"])
+
+    async def check_all(listings):
+        verdict = next(verdicts)
+        return {listing.id: (verdict, "") for listing in listings}
+
+    monkeypatch.setattr(websites, "check_all", check_all)
+    monkeypatch.setattr(websites, "PAUSE", 0)
+    assert await websites.check_twice([SHOP]) == {"1": ("matched", "")}
+
+
 def test_verdicts_are_saved(db):
     def state() -> tuple:
         return db.execute(
@@ -127,9 +139,14 @@ def test_verdicts_are_saved(db):
         assert state() == ("matched", True)
         save(db, {business_id: "unreadable"})
         assert state() == ("unreadable", True)
+        save(db, {business_id: "unclear"})
+        assert state() == ("unclear", False)
         save(db, {business_id: "wrong_site"})
-        assert state() == ("wrong_site", False)
+        assert state() is None
+        rejected = db.execute("select reason from rejected_listings where source_id = 'site'")
+        assert rejected.fetchone() == ("wrong_site",)
         with pytest.raises(SystemExit, match="Refusing to save"):
             save(db, {str(n): "gone" for n in range(20)})
     finally:
         db.execute("delete from businesses where source = 'demo'")
+        db.execute("delete from rejected_listings where source_id = 'site'")

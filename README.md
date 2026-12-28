@@ -128,6 +128,7 @@ a repeat or years out of date. The rest are deleted on each load.
 The website check then opens each listing's own site. A listing is verified when the
 site shows its name with its phone or address, and counts as verified for 90 days.
 Listings whose site is gone, for sale, unrelated, in another state or announcing a
-closure stay in the database but out of search. It covers bakeries, dessert shops,
+closure on two checks in a row are deleted. `rejected_listings` remembers them for 180
+days so the next load does not bring them back. It covers bakeries, dessert shops,
 florists and gift shops so far. To add a category, extend `CATEGORIES`. To see the
 verdicts without saving them, run it with `--dry-run`.

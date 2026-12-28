@@ -4,7 +4,8 @@
 
 A listing is verified when its own website shows its name together with its phone
 number or street address. One whose website is gone, for sale, about something
-else, in another state or announcing a closure is hidden from search, not deleted.
+else, in another state or announcing a closure is deleted, and remembered so that the
+next load does not bring it back.
 """
 
 import argparse
@@ -32,6 +33,7 @@ USER_AGENT = "Mozilla/5.0 (compatible; ListingCheck/1.0)"
 TIMEOUT = 15
 PAGE_BYTES = 1_500_000
 AT_ONCE = 30
+PAUSE = 120
 EXTRA_PAGES = 3
 # Below this many words a page is probably drawn by JavaScript, so its silence means nothing.
 MIN_WORDS = 60
@@ -64,8 +66,8 @@ PARKED = re.compile(
 # Pages that greet a script instead of showing the shop.
 BLOCKED = re.compile(
     r"(enable javascript|javascript (is )?(required|disabled)|verify(ing)? (that )?you are"
-    r"|are you (a )?(human|robot)|captcha|access denied|just a moment|security check"
-    r"|checking your browser|unsupported browser|browser is not supported)",
+    r"|are you (a )?(human|robot)|captcha|access denied|you have been blocked|just a moment"
+    r"|security check|checking your browser|unsupported browser|browser is not supported)",
     re.I,
 )
 STATE_AND_ZIP = re.compile(r"\b([A-Z]{2}|Arizona)[,.\s]+(\d{5})(?!\d)")
@@ -222,7 +224,7 @@ async def check(client: httpx.AsyncClient, listing: Listing) -> tuple[str, str]:
             # A dead inner page says nothing about the site it was on.
             status, url, html = await read(client, urljoin(listing.website, "/"))
             if status in (404, 410):
-                return "gone", ""
+                return "gone", f"{status} {Page(html).text[:100]}"
         if status >= 400:
             return UNREADABLE, ""
         page = Page(html)
@@ -255,7 +257,9 @@ async def check(client: httpx.AsyncClient, listing: Listing) -> tuple[str, str]:
                 text += " " + Page(html).text
         return judge(listing, text, host), said
     except httpx.ConnectError:
-        return ("gone" if await has_no_address(listing.website) else UNREADABLE), ""
+        if await has_no_address(listing.website):
+            return "gone", "No such domain"
+        return UNREADABLE, ""
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return UNREADABLE, ""
 
@@ -327,8 +331,27 @@ def save(conn: psycopg.Connection, results: dict[str, str]) -> None:
             " verified_at = case when %(verdict)s = 'matched' then now()"
             "  when %(verdict)s = 'unreadable' then verified_at end"
             " where id = %(id)s",
-            [{"id": id, "verdict": verdict} for id, verdict in results.items()],
+            [{"id": id, "verdict": v} for id, v in results.items() if v not in FAILED],
         )
+        cur.executemany(
+            "with deleted as ("
+            "  delete from public.businesses where id = %(id)s returning source_id, websites)"
+            " insert into public.rejected_listings (source_id, websites, reason)"
+            " select source_id, websites, %(verdict)s from deleted"
+            " on conflict (source_id) do update set websites = excluded.websites,"
+            "  reason = excluded.reason, rejected_at = now()",
+            [{"id": id, "verdict": v} for id, v in results.items() if v in FAILED],
+        )
+
+
+async def check_twice(listings: list[Listing]) -> dict[str, tuple[str, str]]:
+    """Fail a website only when it fails again after a pause."""
+    checked = await check_all(listings)
+    failed = [listing for listing in listings if checked[listing.id][0] in FAILED]
+    if failed:
+        await asyncio.sleep(PAUSE)
+        checked |= await check_all(failed)
+    return checked
 
 
 def main() -> None:
@@ -342,7 +365,7 @@ def main() -> None:
 
     with psycopg.connect(os.environ["SUPABASE_DB_URL"], autocommit=True) as conn:
         listings = with_websites(conn, args.metro, args.categories)
-    checked = asyncio.run(check_all(listings))
+    checked = asyncio.run(check_twice(listings))
     results = {id: verdict for id, (verdict, _) in checked.items()}
     for listing in listings:
         if args.dry_run or results[listing.id] in FAILED:

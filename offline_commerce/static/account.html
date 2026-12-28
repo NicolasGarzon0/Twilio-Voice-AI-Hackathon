@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="config" content="{{config}}" />
+    <title>Ringaround</title>
+    <link rel="stylesheet" href="/static/account.css" />
+    <script src="/static/vendor/supabase-js-2.121.0.js" defer></script>
+    <script src="/static/account.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <svg class="dial" viewBox="0 0 400 400" role="img" aria-label="Ringaround">
+        <mask id="holes">
+          <circle cx="200" cy="200" r="192" fill="#fff"/>
+          <g fill="#000"><circle cx="270.0" cy="78.8" r="27"/><circle cx="200.0" cy="60.0" r="27"/><circle cx="130.0" cy="78.8" r="27"/><circle cx="78.8" cy="130.0" r="27"/><circle cx="60.0" cy="200.0" r="27"/><circle cx="78.8" cy="270.0" r="27"/><circle cx="130.0" cy="321.2" r="27"/><circle cx="200.0" cy="340.0" r="27"/><circle cx="270.0" cy="321.2" r="27"/><circle cx="321.2" cy="270.0" r="27"/></g>
+        </mask>
+        <g class="digits"><text x="270.0" y="78.8">1</text><text x="200.0" y="60.0">2</text><text x="130.0" y="78.8">3</text><text x="78.8" y="130.0">4</text><text x="60.0" y="200.0">5</text><text x="78.8" y="270.0">6</text><text x="130.0" y="321.2">7</text><text x="200.0" y="340.0">8</text><text x="270.0" y="321.2">9</text><text x="321.2" y="270.0">0</text></g>
+        <g id="dial-plate"><circle cx="200" cy="200" r="192" mask="url(#holes)"/></g>
+        <rect class="stop" x="312" y="194" width="86" height="12" rx="6"/>
+        <circle class="card" cx="200" cy="200" r="92"/>
+        <text class="name" x="200" y="200">Ringaround</text>
+      </svg>
+      <p>Your AI assistant finds local businesses for you, even the ones that only pick up the phone.</p>
+    </header>
+
+    <main>
+      <p id="loading" role="status">Loading</p>
+      <p id="problem" class="problem" role="alert" hidden></p>
+
+      <form id="signup" hidden>
+        <h1 id="signup-title">Create your account</h1>
+        <label>Full name <input name="full_name" autocomplete="name" maxlength="120" required /></label>
+        <label>Mobile number <input name="phone" type="tel" autocomplete="tel" placeholder="(602) 555-0100" required /></label>
+        <label>Your city <select name="metro_slug" required></select></label>
+        <fieldset id="credentials">
+          <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+          <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" required />
+            <small>At least 8 characters</small>
+          </label>
+        </fieldset>
+        <button type="submit" id="signup-submit">Create account</button>
+        <button type="button" class="quiet" id="to-signin">I already have an account</button>
+      </form>
+
+      <form id="signin" hidden>
+        <h1>Sign in</h1>
+        <label>Email <input name="email" type="email" autocomplete="email" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit">Sign in</button>
+        <button type="button" class="quiet" id="to-signup">Create an account instead</button>
+      </form>
+
+      <section id="consent" hidden>
+        <h1>Connect <span id="client-name"></span>?</h1>
+        <p>It will be able to:</p>
+        <ul>
+          <li>See your name, mobile number and city</li>
+          <li>Search local businesses for you</li>
+        </ul>
+        <p>It cannot contact a business or spend money.</p>
+        <p class="destination">After you connect, you return to <strong id="client-host"></strong>. Only continue if you started this from there.</p>
+        <button type="button" id="approve">Connect</button>
+        <button type="button" class="quiet" id="deny">Cancel</button>
+      </section>
+
+      <section id="account" hidden>
+        <h1>You're signed up</h1>
+        <p>Add this address as a custom connector in Claude, then choose Connect.</p>
+        <div class="address"><code id="mcp-url"></code><button type="button" id="copy">Copy</button></div>
+        <button type="button" class="quiet" id="signout">Sign out</button>
+      </section>
+    </main>
+  </body>
+</html>

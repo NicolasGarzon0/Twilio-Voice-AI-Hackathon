@@ -1,5 +1,6 @@
 """The tools Claude sees."""
 
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -18,6 +19,8 @@ without asking where they live. Pass a city only when they name one.
 
 Listings give a category and contact details, not products, prices or stock.
 Present results as likely matches and never state a price or availability.
+Verified listings rank higher. Say so when a listing is not verified: it may have
+closed, moved or changed its name.
 This server cannot contact a business yet. Offer the user the phone number,
 email or website instead.
 """
@@ -50,6 +53,13 @@ class Business(BaseModel):
     websites: list[str]
     is_chain: bool
     confidence: float = Field(description="0 to 1: how sure the source is that this place exists")
+    verified_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the business's own website last confirmed its name with its phone or address."
+            " Null means not confirmed"
+        ),
+    )
 
 
 class SearchResults(BaseModel):

@@ -18,6 +18,7 @@ businesses in the Phoenix metro. Phase 2 adds the agent that contacts them.
 | Account pages | `offline_commerce/static/` | Sign up, choose a metro, approve Claude |
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
+| Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
 Supabase Auth is the OAuth server. Claude registers itself, Supabase sends the
 person to `/oauth/consent`, and the token Claude receives is the same token used
@@ -67,3 +68,14 @@ pipeline with `--metro`. The dropdown reads from the database.
 
 Listings come from the [Overture Maps](https://overturemaps.org) places dataset.
 They cover names, categories and contact details, not products or prices.
+
+Overture includes closed and repeated businesses, so the loader keeps only listings
+marked open, with a phone or email, a confidence of 0.75 or more and no sign of being
+a repeat or years out of date.
+
+The website check then opens each listing's own site. A listing is verified when the
+site shows its name with its phone or address, and counts as verified for 90 days.
+Listings whose site is gone, for sale, unrelated, in another state or announcing a
+closure stay in the database but out of search. It covers bakeries, dessert shops,
+florists and gift shops so far. To add a category, extend `CATEGORIES`. To see the
+verdicts without saving them, run it with `--dry-run`.

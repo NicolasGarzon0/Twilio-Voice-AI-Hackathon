@@ -63,6 +63,31 @@ async def test_search_filters(server, connect, vendors):
             await names(client, city="Tucson")
 
 
+async def test_search_uses_the_website_check(server, connect, vendors, db):
+    db.execute(
+        "update businesses set website_status = 'matched', verified_at = now()"
+        " where source_id = 'far' and source = 'demo'"
+    )
+    async with claude(server, connect()) as client:
+        result = await client.call_tool("search_businesses", {"terms": [CATEGORY]})
+        found = result.structured_content["businesses"]
+        assert [b["name"] for b in found] == ["Mesa Tuning", "Tempe Tuning"]
+        assert found[0]["verified_at"] and not found[1]["verified_at"]
+
+        db.execute(
+            "update businesses set verified_at = now() - interval '91 days'"
+            " where source_id = 'far' and source = 'demo'"
+        )
+        result = await client.call_tool("search_businesses", {"terms": [CATEGORY]})
+        assert not any(b["verified_at"] for b in result.structured_content["businesses"])
+
+        db.execute(
+            "update businesses set website_status = 'closing'"
+            " where source_id = 'far' and source = 'demo'"
+        )
+        assert await names(client) == ["Tempe Tuning"]
+
+
 async def test_profile(server, connect):
     async with claude(server, connect()) as client:
         profile = await client.call_tool("get_my_profile")

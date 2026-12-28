@@ -1,8 +1,15 @@
+from datetime import date
+
 import pytest
 
-from offline_commerce.ingest.overture import save, to_business
+from offline_commerce.ingest.overture import save, select_businesses, to_business
 
 CITIES = {("tempe", "AZ"): "tempe-az"}
+TODAY = date(2026, 12, 16)
+
+
+def source(dataset: str, updated: str) -> dict:
+    return {"dataset": dataset, "update_time": f"{updated}T00:00:00Z"}
 
 
 def place(**changes) -> dict:
@@ -25,12 +32,13 @@ def place(**changes) -> dict:
         "confidence": 0.9,
         "operating_status": "open",
         "bbox": {"xmin": -111.9, "ymin": 33.4},
+        "sources": [source("meta", "2026-12-07")],
         **changes,
     }
 
 
 def test_keeps_what_the_agent_needs():
-    business, _ = to_business(place(), CITIES)
+    business, _ = to_business(place(), CITIES, TODAY)
     assert business.name == "Dana's Bakery"
     assert business.city_slug == "tempe-az"
     assert business.phones == ["+16025550100"]
@@ -45,14 +53,44 @@ def test_keeps_what_the_agent_needs():
         ({"operating_status": "permanently_closed"}, "closed"),
         ({"taxonomy": None}, "no name or category"),
         ({"taxonomy": {"hierarchy": ["geographic_entities", "mountain"]}}, "not a business"),
-        ({"confidence": 0.2}, "low confidence"),
+        ({"operating_status": None}, "not known to be open"),
+        ({"confidence": 0.7}, "low confidence"),
         ({"addresses": [{"locality": "Tempe", "region": "US-CA"}]}, "outside listed cities"),
         ({"addresses": None}, "outside listed cities"),
-        ({"phones": None}, "no way to contact"),
+        ({"phones": None, "websites": ["https://a.example"]}, "no phone or email"),
+        ({"sources": [source("Microsoft", "2014-03-23")]}, "stale record"),
     ],
 )
 def test_skips_places_the_agent_cannot_use(changes, reason):
-    assert to_business(place(**changes), CITIES) == (None, reason)
+    assert to_business(place(**changes), CITIES, TODAY) == (None, reason)
+
+
+def test_blank_websites_are_dropped():
+    business, _ = to_business(place(websites=["", " "]), CITIES, TODAY)
+    assert business.websites == []
+
+
+def test_repeats_and_closed_twins_are_dropped():
+    elsewhere = {"xmin": -111.8, "ymin": 33.5}
+    rows, outcomes = select_businesses(
+        [
+            place(id="best", confidence=0.99),
+            place(id="repeat", names={"primary": "Danas Bakery LLC"}),
+            place(id="other branch", bbox=elsewhere),
+            place(id="other shop", names={"primary": "Mill Florist"}),
+            place(id="twin", names={"primary": "Old Diner"}, phones=["+16025550199"]),
+            place(
+                id="closed twin",
+                names={"primary": "Old Diner"},
+                phones=["+16025550199"],
+                operating_status="permanently_closed",
+            ),
+        ],
+        CITIES,
+        TODAY,
+    )
+    assert {r.source_id for r in rows} == {"best", "other branch", "other shop"}
+    assert outcomes == {"closed": 1, "also listed as closed": 1, "duplicate": 1, "loaded": 3}
 
 
 def test_reload_updates_and_retires_listings(db):
@@ -65,7 +103,7 @@ def test_reload_updates_and_retires_listings(db):
     def load(*names: str) -> int:
         cities = {("tempe", "AZ"): "test-zz"}
         places = [place(id=f"test-{n[0]}", names={"primary": n}) for n in names]
-        return save(db, "test", "r", [to_business(p, cities)[0] for p in places])
+        return save(db, "test", "r", [to_business(p, cities, TODAY)[0] for p in places])
 
     def listed() -> list[tuple]:
         query = "select name, is_active from businesses where city_slug = 'test-zz' order by name"

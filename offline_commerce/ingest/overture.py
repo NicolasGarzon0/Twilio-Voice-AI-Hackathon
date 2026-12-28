@@ -11,24 +11,37 @@ import argparse
 import json
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import astuple, dataclass, fields
+from datetime import date, timedelta
 
 import psycopg
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import pyarrow.fs as fs
 
+from offline_commerce.ingest.matching import same_name
+
 BUCKET = "overturemaps-us-west-2"
 COLUMNS = [
     "id", "names", "taxonomy", "basic_category", "addresses", "phones", "emails",
     "websites", "socials", "brand", "confidence", "operating_status", "bbox",
+    "sources",
 ]  # fmt: skip
-MIN_CONFIDENCE = 0.5
+MIN_CONFIDENCE = 0.75
+# These two date each record. Other sources stamp the day the file was delivered,
+# so an old date from them would never show up.
+DATED_SOURCES = {"Microsoft", "Foursquare"}
+MAX_AGE = timedelta(days=2 * 365)
+CLOSED = ("permanently_closed", "temporarily_closed")
 # Places nobody buys from: parks, churches, courthouses, mountains.
 EXCLUDED_ROOTS = {"community_and_government", "cultural_and_historic", "geographic_entities"}
 US_PHONE = re.compile(r"\+1[2-9]\d{9}")
+# Listings this close, about 300 meters, can be the same shop.
+NEARBY_DEGREES = 0.003
+# A number on more listings than this is a call center, not a shop.
+MAX_LISTINGS_PER_PHONE = 30
 
 
 @dataclass(frozen=True)
@@ -58,8 +71,16 @@ def words(slugs: Iterable[str | None]) -> str:
     return " ".join(s.replace("_", " ") for s in slugs if s)
 
 
+def is_stale(place: dict, as_of: date) -> bool:
+    """Whether the record behind this place is too old to trust."""
+    records = [s for s in place["sources"] or [] if not s["dataset"].startswith("Overture")]
+    if not records or records[0]["dataset"] not in DATED_SOURCES or not records[0]["update_time"]:
+        return False
+    return date.fromisoformat(records[0]["update_time"][:10]) < as_of - MAX_AGE
+
+
 def to_business(
-    place: dict, city_by_name: dict[tuple[str, str], str]
+    place: dict, city_by_name: dict[tuple[str, str], str], as_of: date
 ) -> tuple[Business | None, str]:
     """Return a business, or None with the reason the place was skipped."""
     taxonomy = place["taxonomy"] or {}
@@ -69,9 +90,15 @@ def to_business(
     state = (address.get("region") or "").removeprefix("US-")
     city = city_by_name.get(((address.get("locality") or "").strip().lower(), state))
     phones = [p for p in place["phones"] or [] if US_PHONE.fullmatch(p)]
+    emails, websites, socials = (
+        [value.strip() for value in place[field] or [] if value and value.strip()]
+        for field in ("emails", "websites", "socials")
+    )
 
-    if place["operating_status"] in ("permanently_closed", "temporarily_closed"):
+    if place["operating_status"] in CLOSED:
         return None, "closed"
+    if place["operating_status"] != "open":
+        return None, "not known to be open"
     if not name or not hierarchy:
         return None, "no name or category"
     if hierarchy[0] in EXCLUDED_ROOTS:
@@ -80,8 +107,10 @@ def to_business(
         return None, "low confidence"
     if city is None:
         return None, "outside listed cities"
-    if not (phones or place["emails"] or place["websites"]):
-        return None, "no way to contact"
+    if not (phones or emails):
+        return None, "no phone or email"
+    if is_stale(place, as_of):
+        return None, "stale record"
 
     brand = place["brand"] or {}
     return Business(
@@ -96,12 +125,58 @@ def to_business(
         lat=place["bbox"]["ymin"],
         lon=place["bbox"]["xmin"],
         phones=phones,
-        emails=place["emails"] or [],
-        websites=place["websites"] or [],
-        socials=place["socials"] or [],
+        emails=emails,
+        websites=websites,
+        socials=socials,
         is_chain=bool(brand.get("wikidata") or (brand.get("names") or {}).get("primary")),
         confidence=place["confidence"],
     ), "loaded"
+
+
+def same_shop(a: Business, name: str, lat: float, lon: float) -> bool:
+    near = abs(a.lat - lat) < NEARBY_DEGREES and abs(a.lon - lon) < NEARBY_DEGREES
+    return near and same_name(a.name, name)
+
+
+def select_businesses(
+    places: Iterable[dict], city_by_name: dict[tuple[str, str], str], as_of: date
+) -> tuple[list[Business], Counter[str]]:
+    """Return the listings worth loading, and how many places met each outcome."""
+    outcomes: Counter[str] = Counter()
+    closed = defaultdict(list)
+    candidates = []
+    for place in places:
+        business, outcome = to_business(place, city_by_name, as_of)
+        if business:
+            candidates.append(business)
+            continue
+        outcomes[outcome] += 1
+        if outcome == "closed":
+            where = place["bbox"]
+            for phone in place["phones"] or []:
+                name = (place["names"] or {}).get("primary") or ""
+                closed[phone].append((name, where["ymin"], where["xmin"]))
+
+    kept = []
+    kept_by_phone = defaultdict(list)
+    # Best listing first, so repeats of it are the ones dropped.
+    for business in sorted(candidates, key=lambda b: (-b.confidence, b.source_id)):
+        if any(same_shop(business, *c) for phone in business.phones for c in closed[phone]):
+            outcomes["also listed as closed"] += 1
+            continue
+        if any(
+            same_shop(business, other.name, other.lat, other.lon)
+            for phone in business.phones
+            if len(kept_by_phone[phone]) <= MAX_LISTINGS_PER_PHONE
+            for other in kept_by_phone[phone]
+        ):
+            outcomes["duplicate"] += 1
+            continue
+        kept.append(business)
+        for phone in business.phones:
+            kept_by_phone[phone].append(business)
+    outcomes["loaded"] = len(kept)
+    return kept, outcomes
 
 
 def open_bucket() -> fs.S3FileSystem:
@@ -157,7 +232,10 @@ def save(conn: psycopg.Connection, metro: str, release: str, rows: list[Business
             f"insert into public.businesses as b (source, source_release, {columns})"
             f" select 'overture', %(release)s, {columns} from incoming"
             f" on conflict (source, source_id) do update set {updates},"
-            " source_release = excluded.source_release, is_active = true, updated_at = now()"
+            " source_release = excluded.source_release, is_active = true, updated_at = now(),"
+            # What we learned from the old website says nothing about a new one.
+            " website_status = case when b.websites = excluded.websites then b.website_status end,"
+            " verified_at = case when b.websites = excluded.websites then b.verified_at end"
             # Skipping unchanged rows keeps the monthly reload from bloating the table.
             f" where not b.is_active or ({current}) is distinct from ({latest})",
             params,
@@ -198,13 +276,9 @@ def main() -> None:
         }
         bucket = open_bucket()
         release = args.release or latest_release(bucket)
-        outcomes: Counter[str] = Counter()
-        rows = []
-        for place in read_places(bucket, release, bbox):
-            business, outcome = to_business(place, city_by_name)
-            outcomes[outcome] += 1
-            if business:
-                rows.append(business)
+        rows, outcomes = select_businesses(
+            read_places(bucket, release, bbox), city_by_name, date.fromisoformat(release[:10])
+        )
         retired = save(conn, args.metro, release, rows)
     print(json.dumps({"release": release, **outcomes, "retired": retired}, indent=2))
 

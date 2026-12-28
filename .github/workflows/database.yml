@@ -1,6 +1,7 @@
 name: Database
 
-# Applies migrations to the hosted database, then reloads the business listings.
+# Applies migrations to the hosted database, reloads the business listings,
+# then checks the websites of the categories we verify.
 on:
   workflow_dispatch:
   schedule:
@@ -21,7 +22,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
     steps:
@@ -34,3 +35,5 @@ jobs:
         run: supabase db push --remote="$SUPABASE_DB_URL" --yes
       - name: Load businesses
         run: uv run --group ingest python -m offline_commerce.ingest.overture --metro phoenix
+      - name: Check websites
+        run: uv run --group ingest python -m offline_commerce.ingest.websites --metro phoenix

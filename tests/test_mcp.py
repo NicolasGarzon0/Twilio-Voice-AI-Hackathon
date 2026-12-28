@@ -47,6 +47,34 @@ def test_signed_out_requests_point_to_the_login(server):
     assert metadata["authorization_servers"][0].endswith("/auth/v1")
 
 
+def test_no_request_is_held_open_for_notifications(server, connect):
+    version = "2026-07-28"
+    response = httpx.post(
+        f"{server}/mcp",
+        headers={
+            "Authorization": f"Bearer {connect()}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": version,
+            "Mcp-Method": "subscriptions/listen",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "subscriptions/listen",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": version,
+                    "io.modelcontextprotocol/clientInfo": {"name": "Claude", "version": "1"},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+                "notifications": {"toolsListChanged": True},
+            },
+        },
+        timeout=5,
+    )
+    assert response.json()["error"]["message"] == "Method not found"
+
+
 async def test_search_covers_the_metro_unless_a_city_is_named(server, connect, vendors):
     async with claude(server, connect()) as client:
         assert sorted(await names(client)) == ["Mesa Tuning", "Tempe Tuning"]

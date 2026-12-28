@@ -42,18 +42,88 @@ function toE164(input) {
   return `+1${digits}`;
 }
 
-/** Turn the dial to each digit typed, the way a rotary phone would. */
-function dial(digit) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const degrees = 30 + 30 * (Number(digit) || 10);
-  $("dial-plate").animate(
-    [
-      { transform: "rotate(0)", easing: "ease-out" },
-      { transform: `rotate(${degrees}deg)`, offset: 0.4, easing: "linear" },
-      { transform: "rotate(0)" },
-    ],
-    { duration: 250 + degrees * 2 },
-  );
+/** Write a phone number the way people read it: (602) 555-0100. */
+function formatPhone(input) {
+  const digits = input.replace(/\D/g, "").replace(/^1/, "").slice(0, 10);
+  if (digits.length < 4) return digits;
+  const local = digits.length < 7 ? digits.slice(3) : `${digits.slice(3, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 3)}) ${local}`;
+}
+
+/** What is wrong with a field, in words that say how to fix it. */
+function mistake({ name, value, validity, minLength }) {
+  if (!value.trim()) {
+    return {
+      full_name: "Enter your name.",
+      phone: "Enter your mobile number.",
+      email: "Enter your email.",
+      password: "Enter a password.",
+    }[name];
+  }
+  if (name === "email" && validity.typeMismatch) return "Enter an email like name@example.com.";
+  if (name === "password" && value.length < minLength) {
+    return `Use at least ${minLength} characters.`;
+  }
+  if (name === "phone") {
+    try {
+      toE164(value);
+    } catch (error) {
+      return error.message;
+    }
+  }
+  return "";
+}
+
+/** Show a field's mistake under it, or its hint when there is none. */
+function check(input) {
+  const wrong = mistake(input);
+  const note = $(`${input.id}-note`);
+  note.textContent = wrong || note.dataset.hint;
+  note.classList.toggle("wrong", Boolean(wrong));
+  note.classList.toggle("done", !wrong);
+  input.setAttribute("aria-invalid", Boolean(wrong));
+  return !wrong;
+}
+
+/** Check every field, and move to the first one that needs fixing. */
+function ready(form) {
+  const inputs = [...form.querySelectorAll("input:enabled")];
+  const wrong = inputs.filter((input) => !check(input));
+  wrong[0]?.focus();
+  return !wrong.length;
+}
+
+const street = document.querySelector(".street");
+
+/** Point every shop's eyes at a spot on the page. */
+function look(x, y) {
+  for (const eye of street.querySelectorAll(".eye")) {
+    const box = eye.getBoundingClientRect();
+    const angle = Math.atan2(y - box.top - box.height / 2, x - box.left - box.width / 2);
+    eye.querySelector(".pupil").style.transform =
+      `translate(${Math.cos(angle) * 8}px, ${Math.sin(angle) * 8}px)`;
+  }
+}
+
+/** Watch the field in use. Shops close their shutters for passwords, and one peeks at a shown one. */
+function watch() {
+  const field = document.activeElement.closest(".field");
+  const password = field?.querySelector(".password input");
+  street.classList.toggle("shy", Boolean(password));
+  street.classList.toggle("peek", password?.type === "text");
+  if (!field) return;
+  const box = field.getBoundingClientRect();
+  look(box.left + box.width / 4, box.top + box.height / 2);
+}
+
+function hidePasswords() {
+  for (const button of document.querySelectorAll(".reveal")) reveal(button, false);
+}
+
+function reveal(button, shown) {
+  button.previousElementSibling.type = shown ? "text" : "password";
+  button.textContent = shown ? "Hide" : "Show";
+  button.setAttribute("aria-label", `${button.textContent} password`);
 }
 
 async function currentUser() {
@@ -80,12 +150,13 @@ async function advance() {
   if (authorizationId) return showConsent();
   $("mcp-url").textContent = config.mcpUrl;
   show("account");
+  street.classList.add("cheer");
 }
 
 function showSignup({ needsCredentials }) {
   $("credentials").hidden = !needsCredentials;
   $("credentials").disabled = !needsCredentials;
-  $("to-signin").hidden = !needsCredentials;
+  $("signin-switch").hidden = !needsCredentials;
   $("signup-title").textContent = needsCredentials ? "Create your account" : "Finish your account";
   $("signup-submit").textContent = needsCredentials ? "Create account" : "Save and continue";
   show("signup");
@@ -107,12 +178,18 @@ function leave(url) {
 
 $("signup").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (!ready(event.target)) return;
+  hidePasswords();
   const form = Object.fromEntries(new FormData(event.target));
   attempt($("signup-submit"), async () => {
     const phone = toE164(form.phone);
     let user = await currentUser();
     if (!user) {
-      const created = unwrap(await db.auth.signUp({ email: form.email, password: form.password }));
+      const signup = await db.auth.signUp({ email: form.email, password: form.password });
+      if (signup.error?.code === "user_already_exists") {
+        throw new Error("That email already has an account. Sign in instead.");
+      }
+      const created = unwrap(signup);
       if (!created.session) {
         throw new Error("Check your email to confirm the account, then come back and sign in.");
       }
@@ -132,6 +209,8 @@ $("signup").addEventListener("submit", (event) => {
 
 $("signin").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (!ready(event.target)) return;
+  hidePasswords();
   const form = Object.fromEntries(new FormData(event.target));
   attempt(event.submitter, async () => {
     unwrap(await db.auth.signInWithPassword(form));
@@ -153,8 +232,30 @@ $("deny").addEventListener("click", ({ currentTarget }) =>
   }),
 );
 
-$("signup").elements.phone.addEventListener("input", ({ data }) => {
-  if (/^\d$/.test(data)) dial(data);
+$("signup").elements.phone.addEventListener("input", ({ target }) => {
+  // Leave the text alone while someone edits the middle of it, so the cursor stays put.
+  if (target.selectionStart === target.value.length) target.value = formatPhone(target.value);
+});
+
+for (const input of document.querySelectorAll("form input")) {
+  // Wait until someone leaves a field to call it wrong, then clear the mistake as they fix it.
+  input.addEventListener("blur", () => input.value && check(input));
+  input.addEventListener("input", () => {
+    if (input.getAttribute("aria-invalid") === "true" || !mistake(input)) check(input);
+  });
+}
+
+for (const button of document.querySelectorAll(".reveal")) {
+  button.addEventListener("click", () => {
+    reveal(button, button.previousElementSibling.type === "password");
+    watch();
+  });
+}
+
+document.addEventListener("focusin", watch);
+document.addEventListener("focusout", () => requestAnimationFrame(watch));
+document.addEventListener("pointermove", ({ clientX, clientY }) => {
+  if (!document.activeElement.closest(".field")) look(clientX, clientY);
 });
 
 $("copy").addEventListener("click", ({ currentTarget }) =>

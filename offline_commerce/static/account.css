@@ -1,19 +1,20 @@
 @font-face {
-  font-family: "Archivo";
-  src: url("/static/vendor/archivo.woff2") format("woff2");
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
+  font-family: "Gabarito";
+  src: url("/static/vendor/gabarito.woff2") format("woff2");
+  font-weight: 400 900;
   font-display: swap;
 }
 
 :root {
-  color-scheme: dark;
-  --black: #000000;
-  --field: #171717;
-  --line: #7a7a7a;
-  --soft: #b4b4b4;
+  color-scheme: light;
   --white: #ffffff;
-  --alarm: #ff8f87;
+  --mint: #d5f7d0;
+  --sprout: #45cf5f;
+  --leaf: #0b6b34;
+  --ink: #06351d;
+  --soft: #4a6b58;
+  --line: #7c9a88;
+  --alarm: #b3261e;
 }
 
 * {
@@ -28,66 +29,150 @@ body {
   margin: 0;
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  color: var(--white);
-  background: var(--black);
-  font: 400 1rem/1.5 "Archivo", sans-serif;
+  grid-template-columns: 1.1fr 1fr;
+  color: var(--ink);
+  background: var(--white);
+  font: 400 1.0625rem/1.5 "Gabarito", sans-serif;
 }
 
+/* The street stays in view while a long form scrolls. */
 header {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: 2.5rem;
-  padding: 2.5rem;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 2rem 3rem 0;
+  overflow: hidden;
+  background: var(--sprout);
 }
 
 header p {
-  max-width: 24rem;
   margin: 0;
-  color: var(--soft);
-  text-align: center;
 }
 
-/* A rotary phone. The digits stay still and show through the holes of the plate. */
-.dial {
-  width: min(100%, 27rem);
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+
+header .pitch {
+  max-width: 12em;
+  margin-top: clamp(1.5rem, 6vh, 4rem);
+  font-size: clamp(2.25rem, 4.4vw, 4.25rem);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+header .detail {
+  max-width: 27rem;
+  margin-top: 1.25rem;
+  font-size: 1.1875rem;
+  text-wrap: balance;
+}
+
+/* Shops with faces. account.js moves their eyes and closes their shutters. */
+.street {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 44rem;
+  margin: 1.5rem auto 0;
+  overflow: visible;
+}
+
+.white {
   fill: var(--white);
-  text-anchor: middle;
-  dominant-baseline: central;
 }
 
-.digits {
-  font-size: 27px;
-  font-weight: 600;
+.mint {
+  fill: var(--mint);
 }
 
-#dial-plate {
-  transform-origin: 200px 200px;
+.leaf {
+  fill: var(--leaf);
 }
 
-.dial .stop,
-.dial .card {
-  fill: var(--black);
+.ink,
+.pupil {
+  fill: var(--ink);
 }
 
-.name {
-  font-size: 27px;
-  font-weight: 700;
+.ink-line,
+.rim,
+.slats,
+.grin {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.slats {
+  stroke-width: 2.5;
+}
+
+.shutter {
+  fill: var(--sprout);
+}
+
+.pupil {
+  transition: transform 0.18s ease-out;
+}
+
+.blind {
+  transform: translateY(-44px);
+  transition: transform 0.28s ease-in-out;
+}
+
+.street.shy .blind {
+  transform: none;
+}
+
+.street.shy.peek .barber .blind {
+  transform: translateY(-20px);
+}
+
+.street.cheer .shop {
+  animation: hop 0.45s ease-out 2;
+}
+
+.street.cheer .barber {
+  animation-delay: 0.08s;
+}
+
+.street.cheer .garage {
+  animation-delay: 0.16s;
+}
+
+.street.cheer .florist {
+  animation-delay: 0.24s;
+}
+
+@keyframes hop {
+  40% {
+    transform: translateY(-24px);
+  }
 }
 
 main {
   width: 100%;
-  max-width: 30rem;
+  max-width: 31rem;
   padding: 2.5rem;
   margin: auto;
 }
 
 h1 {
-  margin: 0 0 1.5rem;
-  font-size: 2rem;
-  font-weight: 650;
-  line-height: 1.1;
+  margin: 0 0 0.5rem;
+  font-size: 2.375rem;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
 }
 
 form,
@@ -96,18 +181,27 @@ section {
   gap: 1rem;
 }
 
-form h1,
-section h1 {
-  margin-bottom: 0.5rem;
-}
-
 section p,
-section ul {
+section ul,
+section ol {
   margin: 0;
 }
 
-section ul {
-  padding-left: 1.25rem;
+section ul,
+section ol {
+  display: grid;
+  gap: 0.75rem;
+  padding-left: 1.5rem;
+}
+
+section li::marker {
+  font-weight: 700;
+  color: var(--leaf);
+}
+
+a {
+  color: var(--leaf);
+  font-weight: 600;
 }
 
 fieldset {
@@ -118,39 +212,94 @@ fieldset {
   border: 0;
 }
 
-label {
+.field {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.3rem;
+}
+
+label {
   font-weight: 600;
 }
 
-small {
-  font-size: 0.875rem;
-  font-weight: 400;
+.note {
+  margin: 0;
+  font-size: 0.9375rem;
   color: var(--soft);
+}
+
+.note:empty {
+  display: none;
+}
+
+.note.done {
+  color: var(--leaf);
+}
+
+.note.wrong {
+  color: var(--alarm);
 }
 
 input,
 select {
   width: 100%;
-  padding: 0.65rem 0.75rem;
+  height: 3.25rem;
+  padding: 0 1rem;
   font: inherit;
-  font-weight: 400;
   color: inherit;
-  background: var(--field);
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  background: var(--white);
+  border: 2px solid var(--line);
+  border-radius: 14px;
+}
+
+input::placeholder {
+  color: #6b8577;
+}
+
+select {
+  appearance: none;
+  padding-right: 3rem;
+  background: url("/static/chevron.svg") no-repeat right 1rem center / 1rem;
+  cursor: pointer;
+}
+
+input:hover,
+select:hover {
+  border-color: var(--leaf);
+}
+
+input:focus,
+select:focus {
+  border-color: var(--leaf);
+  outline: 4px solid var(--mint);
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--alarm);
+}
+
+.password {
+  position: relative;
+}
+
+.password input {
+  padding-right: 5.5rem;
 }
 
 button {
-  padding: 0.75rem 1.25rem;
+  min-height: 3.5rem;
+  padding: 0 1.5rem;
   font: inherit;
+  font-size: 1.1875rem;
   font-weight: 700;
-  color: var(--black);
-  background: var(--white);
-  border: 1px solid var(--white);
-  border-radius: 6px;
+  color: var(--white);
+  background: var(--leaf);
+  border: 0;
+  border-radius: 999px;
   cursor: pointer;
+}
+
+button:hover {
+  background: var(--ink);
 }
 
 button:disabled {
@@ -158,35 +307,65 @@ button:disabled {
   cursor: progress;
 }
 
-button.quiet {
-  color: var(--white);
+button.quiet,
+button.reveal {
+  min-height: 2.75rem;
+  color: var(--leaf);
   background: transparent;
-  border-color: transparent;
+}
+
+button.quiet:hover,
+button.reveal:hover {
+  color: var(--ink);
+  background: var(--mint);
+}
+
+button.reveal {
+  position: absolute;
+  inset: 0.25rem 0.25rem 0.25rem auto;
+  min-height: 0;
+  padding: 0 1rem;
+  font-size: 1rem;
+  border-radius: 10px;
+}
+
+.switch {
+  margin: 0;
+  text-align: center;
+}
+
+.switch button.quiet {
+  padding: 0 0.5rem;
+  font-size: inherit;
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
 
 :focus-visible {
-  outline: 2px solid var(--white);
-  outline-offset: 3px;
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .problem {
-  margin: 0 0 1.5rem;
-  padding-left: 0.75rem;
+  margin: 0 0 1.25rem;
+  padding: 0.75rem 1rem;
   color: var(--alarm);
-  border-left: 3px solid var(--alarm);
+  background: #fdeceb;
+  border-radius: 14px;
 }
 
 .destination {
-  padding-top: 1rem;
-  border-top: 1px solid var(--line);
+  color: var(--soft);
 }
 
 .address {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.75rem;
   align-items: center;
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+  background: var(--mint);
+  border-radius: 14px;
 }
 
 .address code {
@@ -197,26 +376,65 @@ button.quiet {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 46rem) {
+.address button {
+  min-height: 2.75rem;
+  font-size: 1rem;
+  border-radius: 10px;
+}
+
+@media (max-width: 56rem) {
   body {
     grid-template-columns: 1fr;
     grid-template-rows: auto 1fr;
   }
 
   header {
-    padding: 1.5rem 1.5rem 0;
+    position: static;
+    height: auto;
+    padding: 1rem 1.25rem 0;
   }
 
-  header p {
+  .brand {
+    font-size: 1.25rem;
+  }
+
+  .brand img {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  header .pitch {
+    margin-top: 0.75rem;
+    font-size: 1.75rem;
+  }
+
+  header .detail {
     display: none;
   }
 
-  .dial {
-    width: 12rem;
+  .street {
+    flex: none;
+    height: 9.5rem;
+    margin-top: 0.5rem;
   }
 
   main {
-    padding: 1.5rem;
+    padding: 1.75rem 1.25rem 2.5rem;
     margin: 0 auto;
+  }
+
+  h1 {
+    font-size: 2rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pupil,
+  .blind {
+    transition: none;
+  }
+
+  .street.cheer .shop {
+    animation: none;
   }
 }

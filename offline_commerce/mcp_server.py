@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
+import fastmcp
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.supabase import SupabaseProvider
@@ -35,6 +36,10 @@ NOT_CONTACTING = """\
 This server cannot contact a business yet. Offer the user the phone number
 or website instead.
 """
+
+# Claude would otherwise hold a request open to hear about tool changes. Ours never change
+# while running, and Vercel bills each of those requests for its full 300 seconds.
+fastmcp.settings.enable_subscriptions_listen = False
 
 mcp = FastMCP(
     "Ringaround",

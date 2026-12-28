@@ -33,10 +33,8 @@ TIMEOUT = 15
 PAGE_BYTES = 1_500_000
 AT_ONCE = 30
 EXTRA_PAGES = 3
-RECHECK_DAYS = 25
 # Below this many words a page is probably drawn by JavaScript, so its silence means nothing.
 MIN_WORDS = 60
-UNRELATED = 0.34
 
 MATCHED = "matched"
 UNCLEAR = "unclear"
@@ -61,6 +59,13 @@ PARKED = re.compile(
     r"(domain (name )?(is |may be )?for sale|buy this domain|parked free|domain has expired"
     r"|this domain (is|has been) (parked|registered)|website is no longer available"
     r"|account (has been )?suspended)",
+    re.I,
+)
+# Pages that greet a script instead of showing the shop.
+BLOCKED = re.compile(
+    r"(enable javascript|javascript (is )?(required|disabled)|verify(ing)? (that )?you are"
+    r"|are you (a )?(human|robot)|captcha|access denied|just a moment|security check"
+    r"|checking your browser|unsupported browser|browser is not supported)",
     re.I,
 )
 STATE_AND_ZIP = re.compile(r"\b([A-Z]{2}|Arizona)[,.\s]+(\d{5})(?!\d)")
@@ -146,11 +151,18 @@ def shows_address(text: str, address: str | None) -> bool:
     return bool(re.search(rf"\b{number}\s+(?:{direction}\s+)?{re.escape(street)}\b", text, re.I))
 
 
+def once_theirs(name: str, website: str) -> bool:
+    """Whether the address was clearly picked for this business, not a shared or brand page."""
+    host = re.sub(r"\W", "", (urlsplit(website).hostname or "").removeprefix("www."))
+    return sum(len(word) for word in name_words(name) if word in host) >= len(host) / 2
+
+
 def judge(listing: Listing, text: str, host: str) -> str:
     """Compare a website's text with the listing it is supposed to belong to."""
     # A lapsed domain still prints its own address, which looks like the business name.
     bare_host = host.removeprefix("www.")
     text = re.sub(rf"(www\.)?{re.escape(bare_host)}", " ", text, flags=re.I)
+
     words = set(re.findall(r"\w+", re.sub(r"['’]", "", text.lower())))
     wanted = name_words(listing.name)
     run_together = re.sub(r"\W", "", listing.name.lower())
@@ -162,11 +174,18 @@ def judge(listing: Listing, text: str, host: str) -> str:
     has_address = shows_address(text, listing.address)
 
     states = {s for s, _ in STATE_AND_ZIP.findall(text) if s in STATES}
-    if states and not states & {"AZ", "Arizona"} and not has_address:
-        return "moved" if named >= SAME_NAME or has_phone else "wrong_site"
+    # Without the shop's own phone, an address elsewhere may just be a chain's head office.
+    if has_phone and states and not states & {"AZ", "Arizona"} and not has_address:
+        return "moved"
     if named >= SAME_NAME and (has_phone or has_address):
         return MATCHED
-    if named < UNRELATED and not has_phone and not has_address and len(words) >= MIN_WORDS:
+    if (
+        not wanted & words
+        and not has_phone
+        and not has_address
+        and len(words) >= MIN_WORDS
+        and once_theirs(listing.name, listing.website)
+    ):
         return "wrong_site"
     return UNCLEAR
 
@@ -193,26 +212,33 @@ async def allowed(client: httpx.AsyncClient, url: str) -> bool:
     return robots.can_fetch(USER_AGENT, url)
 
 
-async def check(client: httpx.AsyncClient, listing: Listing) -> str:
+async def check(client: httpx.AsyncClient, listing: Listing) -> tuple[str, str]:
+    """Return the verdict and the start of what the site said."""
     try:
         if not await allowed(client, listing.website):
-            return UNREADABLE
+            return UNREADABLE, ""
         status, url, html = await read(client, listing.website)
         if status in (404, 410):
-            return "gone"
+            # A dead inner page says nothing about the site it was on.
+            status, url, html = await read(client, urljoin(listing.website, "/"))
+            if status in (404, 410):
+                return "gone", ""
         if status >= 400:
-            return UNREADABLE
+            return UNREADABLE, ""
         page = Page(html)
         host = urlsplit(url).hostname or ""
         text = page.text
+        said = text[:120]
+        if BLOCKED.search(text[:2000]):
+            return UNREADABLE, said
         # Only the home page counts here. Elsewhere these words tend to be old news.
         if CLOSING.search(text):
-            return "closing"
+            return "closing", said
         if PARKED.search(text):
-            return "parked"
+            return "parked", said
         verdict = judge(listing, text, host)
         if verdict not in (UNCLEAR, "wrong_site"):
-            return verdict
+            return verdict, said
         # The phone and address are often only on a contact page.
         links = dict.fromkeys(urljoin(url, link).split("#")[0] for link in page.links)
         useful = [
@@ -227,23 +253,28 @@ async def check(client: httpx.AsyncClient, listing: Listing) -> str:
                 continue
             if status == 200:
                 text += " " + Page(html).text
-        return judge(listing, text, host)
+        return judge(listing, text, host), said
     except httpx.ConnectError:
-        return "gone" if await has_no_address(listing.website) else UNREADABLE
+        return ("gone" if await has_no_address(listing.website) else UNREADABLE), ""
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        return UNREADABLE
+        return UNREADABLE, ""
 
 
 async def has_no_address(url: str) -> bool:
     """Whether the domain itself no longer exists, as opposed to a passing failure."""
-    try:
-        await asyncio.get_running_loop().getaddrinfo(urlsplit(url).hostname, 443)
-    except socket.gaierror as error:
-        return error.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
-    return False
+    bare_host = (urlsplit(url).hostname or "").removeprefix("www.")
+    for host in (bare_host, f"www.{bare_host}"):
+        try:
+            await asyncio.get_running_loop().getaddrinfo(host, 443)
+        except socket.gaierror as error:
+            if error.errno not in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None)):
+                return False
+        else:
+            return False
+    return True
 
 
-async def check_all(listings: list[Listing]) -> dict[str, str]:
+async def check_all(listings: list[Listing]) -> dict[str, tuple[str, str]]:
     slots = asyncio.Semaphore(AT_ONCE)
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
@@ -252,29 +283,26 @@ async def check_all(listings: list[Listing]) -> dict[str, str]:
         limits=httpx.Limits(max_connections=AT_ONCE),
     ) as client:
 
-        async def run(listing: Listing) -> tuple[str, str]:
+        async def run(listing: Listing) -> tuple[str, tuple[str, str]]:
             async with slots:
                 try:
                     # A slow drip can outlast the per-read timeout.
                     async with asyncio.timeout(TIMEOUT * 4):
                         return listing.id, await check(client, listing)
                 except TimeoutError:
-                    return listing.id, UNREADABLE
+                    return listing.id, (UNREADABLE, "")
 
         return dict(await asyncio.gather(*map(run, listings)))
 
 
-def due(conn: psycopg.Connection, metro: str, categories: list[str]) -> list[Listing]:
-    """Listings never checked, checked a while ago, or changed since."""
+def with_websites(conn: psycopg.Connection, metro: str, categories: list[str]) -> list[Listing]:
+    """Active listings in these categories that have a website of their own."""
     rows = conn.execute(
         "select b.id::text, b.name, b.address, b.phones, b.websites"
         " from public.businesses b join public.cities c on c.slug = b.city_slug"
         " where b.source = 'overture' and b.is_active and c.metro_slug = %s"
-        " and b.category = any(%s) and b.websites <> '{}'"
-        " and (b.website_checked_at is null or b.website_status <> all(%s)"
-        "  or b.website_checked_at < now() - make_interval(days => %s)"
-        "  or b.updated_at > b.website_checked_at)",
-        (metro, categories, [MATCHED, UNCLEAR], RECHECK_DAYS),
+        " and b.category = any(%s) and b.websites <> '{}'",
+        (metro, categories),
     ).fetchall()
     return [
         Listing(id, name, address, phones, website)
@@ -313,11 +341,13 @@ def main() -> None:
     args = parser.parse_args()
 
     with psycopg.connect(os.environ["SUPABASE_DB_URL"], autocommit=True) as conn:
-        listings = due(conn, args.metro, args.categories)
-    results = asyncio.run(check_all(listings))
+        listings = with_websites(conn, args.metro, args.categories)
+    checked = asyncio.run(check_all(listings))
+    results = {id: verdict for id, (verdict, _) in checked.items()}
     for listing in listings:
         if args.dry_run or results[listing.id] in FAILED:
-            print(results[listing.id], listing.name, listing.website, sep="\t")
+            verdict, said = checked[listing.id]
+            print(verdict, listing.name, listing.website, said, sep="\t")
     if not args.dry_run:
         # Reconnect: the pooler may drop a connection left idle during the checks.
         with psycopg.connect(os.environ["SUPABASE_DB_URL"], autocommit=True) as conn:

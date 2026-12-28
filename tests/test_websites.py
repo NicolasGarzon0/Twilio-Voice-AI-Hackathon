@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import httpx
 import pytest
 
@@ -6,7 +8,11 @@ from offline_commerce.ingest.websites import Listing, Page, check, judge, own_we
 
 FILLER = " ".join(f"word{n}" for n in range(80))
 SHOP = Listing(
-    "1", "Dana's Cake Studio", "12 E Mill Ave Ste 4", ["+16025550100"], "http://d.example"
+    "1",
+    "Dana's Cake Studio",
+    "12 E Mill Ave Ste 4",
+    ["+16025550100"],
+    "http://danascakestudio.com/menu",
 )
 
 
@@ -23,6 +29,8 @@ SHOP = Listing(
         ("Dana's Cake Studio 602-555-0100, 9 Pine St, Reno, NV 89501", "moved"),
         ("Dana's Cake Studio 602-555-0100, Reno, NV 89501 and Tempe, AZ 85281", "matched"),
         # A lapsed domain that prints its own address is not the business.
+        # A chain's site lists its head office, not this shop.
+        ("Dana's Cake Studio, 9 Pine St, Reno, NV 89501", "unclear"),
         (f"Download the app at danascakestudio.com {FILLER}", "wrong_site"),
     ],
 )
@@ -46,9 +54,18 @@ def test_profile_pages_are_not_the_business_website():
     assert own_website(["https://linktr.ee/dana", "http://[bad"]) is None
 
 
+def test_a_brand_page_is_not_a_lost_website():
+    listing = replace(SHOP, website="https://www.teleflora.example/az")
+    assert judge(listing, f"Order flowers online {FILLER}", "www.teleflora.example") == "unclear"
+
+
 def serve(pages: dict[str, tuple[int, str]]) -> httpx.AsyncClient:
     def respond(request: httpx.Request) -> httpx.Response:
-        status, html = pages.get(request.url.path, (404, ""))
+        # The listing links to /menu, which shows the home page unless a test says otherwise.
+        path = request.url.path
+        status, html = pages.get(path) or (
+            pages.get("/", (404, "")) if path == "/menu" else (404, "")
+        )
         return httpx.Response(status, html=html)
 
     return httpx.AsyncClient(transport=httpx.MockTransport(respond))
@@ -67,6 +84,8 @@ def serve(pages: dict[str, tuple[int, str]]) -> httpx.AsyncClient:
         ({"/": (200, "Dana's Cake Studio 602-555-0100. Our store is closing!")}, "closing"),
         ({"/": (200, "Buy this domain")}, "parked"),
         ({"/": (404, "")}, "gone"),
+        ({"/": (200, "Dana's Cake Studio 602-555-0100"), "/menu": (404, "")}, "matched"),
+        ({"/": (200, f"Please enable JavaScript to continue {FILLER}")}, "unreadable"),
         ({"/": (403, "Are you a robot?")}, "unreadable"),
         (
             {"/": (200, "Dana's"), "/robots.txt": (200, "User-agent: *\nDisallow: /")},
@@ -76,7 +95,7 @@ def serve(pages: dict[str, tuple[int, str]]) -> httpx.AsyncClient:
 )
 async def test_check(pages, verdict):
     async with serve(pages) as client:
-        assert await check(client, SHOP) == verdict
+        assert (await check(client, SHOP))[0] == verdict
 
 
 @pytest.mark.parametrize(("exists", "verdict"), [(True, "unreadable"), (False, "gone")])
@@ -89,7 +108,7 @@ async def test_a_failed_connection_is_only_gone_when_the_domain_is(monkeypatch, 
 
     monkeypatch.setattr(websites, "has_no_address", has_no_address)
     async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
-        assert await check(client, SHOP) == verdict
+        assert (await check(client, SHOP))[0] == verdict
 
 
 def test_verdicts_are_saved(db):

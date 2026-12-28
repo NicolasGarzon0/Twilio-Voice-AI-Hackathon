@@ -3,11 +3,14 @@ name = "offline-commerce"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=2.25.0",
     "fastapi>=0.170.1",
     "fastmcp>=4.2.11",
     "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
+    "twilio>=9.14.1",
     "uvicorn>=0.58.0",
+    "websockets>=17.4",
 ]
 
 [dependency-groups]

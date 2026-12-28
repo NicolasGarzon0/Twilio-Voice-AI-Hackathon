@@ -10,26 +10,38 @@ from fastmcp.server.auth.providers.supabase import SupabaseProvider
 from pydantic import BaseModel, Field
 
 from offline_commerce import database
+from offline_commerce.agent.tools import tools
 from offline_commerce.config import settings
 
 INSTRUCTIONS = """\
 Finds local businesses near the user, including ones that only take orders by
-phone or email. The user picked their metro area when they signed up, so search
+phone. The user picked their metro area when they signed up, so search
 without asking where they live. Pass a city only when they name one.
 
 Listings give a category and contact details, not products, prices or stock.
 Present results as likely matches and never state a price or availability.
 Verified listings rank higher. Say so when a listing is not verified: it may have
 closed, moved or changed its name.
-This server cannot contact a business yet. Offer the user the phone number,
-email or website instead.
+"""
+CONTACTING = """\
+To get prices, offer to contact the businesses the user picks. Agree on who to
+contact and what to ask, then call request_quotes, and get_request for results.
+It collects quotes and cannot place an order. When is_rehearsal is true the call
+went to a test phone, so say the quote is not from the real business.
+"""
+NOT_CONTACTING = """\
+This server cannot contact a business yet. Offer the user the phone number
+or website instead.
 """
 
 mcp = FastMCP(
     "Ringaround",
-    instructions=INSTRUCTIONS,
+    instructions=INSTRUCTIONS + (CONTACTING if settings.can_contact else NOT_CONTACTING),
     auth=SupabaseProvider(project_url=settings.supabase_url, base_url=settings.public_url),
 )
+
+if settings.can_contact:
+    mcp.mount(tools)
 
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
 

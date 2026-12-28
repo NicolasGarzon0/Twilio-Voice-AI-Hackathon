@@ -4,7 +4,6 @@ const authorizationId = new URLSearchParams(location.search).get("authorization_
 
 const $ = (id) => document.getElementById(id);
 const VIEWS = ["loading", "signup", "signin", "consent", "account"];
-let cities = [];
 
 function show(view) {
   for (const id of VIEWS) $(id).hidden = id !== view;
@@ -43,22 +42,18 @@ function toE164(input) {
   return `+1${digits}`;
 }
 
-function fillCities(select) {
-  const placeholder = new Option("Choose your city", "", true, true);
-  placeholder.disabled = true;
-  select.replaceChildren(placeholder);
-  for (const [metro, members] of Map.groupBy(cities, (city) => city.metros.name)) {
-    const group = document.createElement("optgroup");
-    group.label = metro;
-    group.append(...members.map((city) => new Option(city.name, city.slug)));
-    select.append(group);
-  }
-  select.addEventListener("change", () => printCover(select.value));
-}
-
-function printCover(slug) {
-  const city = cities.find((candidate) => candidate.slug === slug);
-  if (city) $("cover-city").textContent = city.name;
+/** Turn the dial to each digit typed, the way a rotary phone would. */
+function dial(digit) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const degrees = 30 + 30 * (Number(digit) || 10);
+  $("dial-plate").animate(
+    [
+      { transform: "rotate(0)", easing: "ease-out" },
+      { transform: `rotate(${degrees}deg)`, offset: 0.4, easing: "linear" },
+      { transform: "rotate(0)" },
+    ],
+    { duration: 250 + degrees * 2 },
+  );
 }
 
 async function currentUser() {
@@ -78,14 +73,12 @@ async function advance() {
   if (!user) return showSignup({ needsCredentials: true });
 
   const profile = unwrap(
-    await db.from("profiles").select("city_slug").eq("id", user.id).maybeSingle(),
+    await db.from("profiles").select("id").eq("id", user.id).maybeSingle(),
   );
   if (!profile) return showSignup({ needsCredentials: false });
 
-  printCover(profile.city_slug);
   if (authorizationId) return showConsent();
   $("mcp-url").textContent = config.mcpUrl;
-  $("home-city").value = profile.city_slug;
   show("account");
 }
 
@@ -130,8 +123,7 @@ $("signup").addEventListener("submit", (event) => {
         id: user.id,
         full_name: form.full_name.trim(),
         phone,
-        city_slug: form.city_slug,
-        preferred_language: form.preferred_language,
+        metro_slug: form.metro_slug,
       }),
     );
     await advance();
@@ -161,16 +153,9 @@ $("deny").addEventListener("click", ({ currentTarget }) =>
   }),
 );
 
-$("home-city").addEventListener("change", ({ currentTarget }) =>
-  attempt(currentTarget, async () => {
-    const user = await currentUser();
-    if (!user) return advance();
-    unwrap(
-      await db.from("profiles").update({ city_slug: currentTarget.value }).eq("id", user.id),
-    );
-    $("saved").textContent = "Home city saved.";
-  }),
-);
+$("signup").elements.phone.addEventListener("input", ({ data }) => {
+  if (/^\d$/.test(data)) dial(data);
+});
 
 $("copy").addEventListener("click", ({ currentTarget }) =>
   attempt(currentTarget, async () => {
@@ -190,9 +175,8 @@ $("to-signin").addEventListener("click", () => show("signin"));
 $("to-signup").addEventListener("click", () => showSignup({ needsCredentials: true }));
 
 try {
-  cities = unwrap(await db.from("cities").select("slug,name,metros(name)").order("name"));
-  fillCities($("signup").elements.city_slug);
-  fillCities($("home-city"));
+  const metros = unwrap(await db.from("metros").select("slug,name").order("name"));
+  $("signup").elements.metro_slug.append(...metros.map(({ slug, name }) => new Option(name, slug)));
   await advance();
 } catch (error) {
   report(error.message);

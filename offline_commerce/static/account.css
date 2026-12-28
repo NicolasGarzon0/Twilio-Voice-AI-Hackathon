@@ -7,12 +7,13 @@
 }
 
 :root {
-  --directory: #ffc61a;
-  --ink: #1d1a4b;
-  --ink-soft: #57557a;
-  --rule: #b9b8cc;
-  --paper: #ffffff;
-  --alarm: #b3201c;
+  color-scheme: dark;
+  --black: #000000;
+  --field: #171717;
+  --line: #7a7a7a;
+  --soft: #b4b4b4;
+  --white: #ffffff;
+  --alarm: #ff8f87;
 }
 
 * {
@@ -27,40 +28,52 @@ body {
   margin: 0;
   min-height: 100vh;
   display: grid;
-  grid-template-columns: minmax(18rem, 5fr) 7fr;
-  color: var(--ink);
-  background: var(--paper);
+  grid-template-columns: 1fr 1fr;
+  color: var(--white);
+  background: var(--black);
   font: 400 1rem/1.5 "Archivo", sans-serif;
 }
 
-/* The cover of a phone directory, reprinted for whichever city is chosen. */
-.cover {
-  display: flex;
-  flex-direction: column;
+header {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2.5rem;
   padding: 2.5rem;
-  background: var(--directory);
 }
 
-.cover p {
+header p {
+  max-width: 24rem;
   margin: 0;
+  color: var(--soft);
+  text-align: center;
 }
 
-.cover-title {
+/* A rotary phone. The digits stay still and show through the holes of the plate. */
+.dial {
+  width: min(100%, 27rem);
+  fill: var(--white);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.digits {
+  font-size: 27px;
+  font-weight: 600;
+}
+
+#dial-plate {
+  transform-origin: 200px 200px;
+}
+
+.dial .stop,
+.dial .card {
+  fill: var(--black);
+}
+
+.name {
+  font-size: 27px;
   font-weight: 700;
-  font-size: 1.125rem;
-}
-
-.cover-city {
-  margin-block: auto !important;
-  font-size: clamp(3.5rem, 8.5vw, 8rem);
-  font-weight: 850;
-  font-stretch: 62%;
-  line-height: 0.88;
-  overflow-wrap: break-word;
-}
-
-.cover-note {
-  max-width: 26rem;
 }
 
 main {
@@ -73,8 +86,7 @@ main {
 h1 {
   margin: 0 0 1.5rem;
   font-size: 2rem;
-  font-weight: 750;
-  font-stretch: 85%;
+  font-weight: 650;
   line-height: 1.1;
 }
 
@@ -115,7 +127,7 @@ label {
 small {
   font-size: 0.875rem;
   font-weight: 400;
-  color: var(--ink-soft);
+  color: var(--soft);
 }
 
 input,
@@ -125,19 +137,19 @@ select {
   font: inherit;
   font-weight: 400;
   color: inherit;
-  background: var(--paper);
-  border: 1px solid var(--ink-soft);
-  border-radius: 4px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 6px;
 }
 
 button {
   padding: 0.75rem 1.25rem;
   font: inherit;
   font-weight: 700;
-  color: var(--paper);
-  background: var(--ink);
-  border: 1px solid var(--ink);
-  border-radius: 4px;
+  color: var(--black);
+  background: var(--white);
+  border: 1px solid var(--white);
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -147,7 +159,7 @@ button:disabled {
 }
 
 button.quiet {
-  color: var(--ink);
+  color: var(--white);
   background: transparent;
   border-color: transparent;
   text-decoration: underline;
@@ -155,9 +167,8 @@ button.quiet {
 }
 
 :focus-visible {
-  outline: 3px solid var(--directory);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px var(--ink);
+  outline: 2px solid var(--white);
+  outline-offset: 3px;
 }
 
 .problem {
@@ -169,7 +180,7 @@ button.quiet {
 
 .destination {
   padding-top: 1rem;
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--line);
 }
 
 .address {
@@ -192,18 +203,16 @@ button.quiet {
     grid-template-rows: auto 1fr;
   }
 
-  .cover {
-    gap: 0.5rem;
-    padding: 1.25rem 1.5rem;
+  header {
+    padding: 1.5rem 1.5rem 0;
   }
 
-  .cover-city {
-    margin-block: 0 !important;
-    font-size: 3rem;
-  }
-
-  .cover-note {
+  header p {
     display: none;
+  }
+
+  .dial {
+    width: 12rem;
   }
 
   main {

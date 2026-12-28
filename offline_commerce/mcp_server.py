@@ -13,8 +13,8 @@ from offline_commerce.config import settings
 
 INSTRUCTIONS = """\
 Finds local businesses near the user, including ones that only take orders by
-phone or email. The user picked a home city when they signed up, so search
-without asking where they live. Pass a city only when they name another one.
+phone or email. The user picked their metro area when they signed up, so search
+without asking where they live. Pass a city only when they name one.
 
 Listings give a category and contact details, not products, prices or stock.
 Present results as likely matches and never state a price or availability.
@@ -23,7 +23,7 @@ email or website instead.
 """
 
 mcp = FastMCP(
-    "Offline Commerce",
+    "Ringaround",
     instructions=INSTRUCTIONS,
     auth=SupabaseProvider(project_url=settings.supabase_url, base_url=settings.public_url),
 )
@@ -33,9 +33,7 @@ READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
 
 class Profile(BaseModel):
     full_name: str
-    home_city: str
     metro: str
-    preferred_language: Literal["en", "es"]
 
 
 class Business(BaseModel):
@@ -44,7 +42,9 @@ class Business(BaseModel):
     category: str
     address: str | None
     city: str
-    distance_miles: float = Field(description="From the center of the search city")
+    distance_miles: float | None = Field(
+        description="From the center of the city, when the search named one"
+    )
     phones: list[str]
     emails: list[str]
     websites: list[str]
@@ -53,15 +53,13 @@ class Business(BaseModel):
 
 
 class SearchResults(BaseModel):
-    searched_near: str
+    searched: str
     total_matches: int
     businesses: list[Business]
 
 
 async def fetch_cities() -> list[dict]:
-    return await database.request(
-        "GET", "/cities", params={"select": "slug,name,metros(name)", "order": "name"}
-    )
+    return await database.request("GET", "/cities", params={"select": "slug,name", "order": "name"})
 
 
 async def fetch_profile() -> dict:
@@ -70,7 +68,7 @@ async def fetch_profile() -> dict:
         "/profiles",
         params={
             "id": f"eq.{database.user_id()}",
-            "select": "full_name,preferred_language,cities(slug,name,metros(name))",
+            "select": "full_name,metros(name)",
         },
     )
     if not rows:
@@ -90,35 +88,15 @@ async def find_city(name: str) -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 async def get_my_profile() -> Profile:
-    """Get the user's name, home city and preferred language."""
+    """Get the user's name and metro area."""
     row = await fetch_profile()
-    return Profile(
-        full_name=row["full_name"],
-        home_city=row["cities"]["name"],
-        metro=row["cities"]["metros"]["name"],
-        preferred_language=row["preferred_language"],
-    )
+    return Profile(full_name=row["full_name"], metro=row["metros"]["name"])
 
 
 @mcp.tool(annotations=READ_ONLY)
 async def list_cities() -> list[str]:
-    """List the cities this directory covers."""
+    """List the cities a search can center on."""
     return [city["name"] for city in await fetch_cities()]
-
-
-@mcp.tool(annotations={"readOnlyHint": False, "idempotentHint": True, "openWorldHint": False})
-async def set_home_city(city: Annotated[str, Field(description="City name, such as Tempe")]) -> str:
-    """Change the user's home city. Only call this when they ask to change it."""
-    match = await find_city(city)
-    rows = await database.request(
-        "PATCH",
-        "/profiles",
-        params={"id": f"eq.{database.user_id()}"},
-        json={"city_slug": match["slug"]},
-    )
-    if not rows:
-        raise ToolError(f"No profile yet. Finish signing up at {settings.public_url}/account")
-    return f"Home city is now {match['name']}."
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -135,9 +113,11 @@ async def search_businesses(
         ),
     ],
     city: Annotated[
-        str | None, Field(description="Only if the user names a city other than home")
+        str | None, Field(description="Only if the user names a city. Otherwise covers their metro")
     ] = None,
-    within_miles: Annotated[float, Field(gt=0, le=60)] = 15,
+    within_miles: Annotated[
+        float, Field(gt=0, le=60, description="Distance from the city, when one is given")
+    ] = 15,
     must_have: Annotated[
         Literal["phone", "email", "website"] | None,
         Field(description="Only return businesses reachable this way"),
@@ -148,13 +128,14 @@ async def search_businesses(
     limit: Annotated[int, Field(ge=1, le=25)] = 8,
 ) -> SearchResults:
     """Find local businesses that likely sell what the user needs, with contact details."""
-    near = await find_city(city) if city else (await fetch_profile())["cities"]
+    near = await find_city(city) if city else None
+    searched = near["name"] if near else (await fetch_profile())["metros"]["name"]
     rows = await database.request(
         "POST",
         "/rpc/search_businesses",
         json={
             "terms": terms,
-            "in_city": near["slug"],
+            "in_city": near["slug"] if near else None,
             "within_miles": within_miles,
             "include_chains": include_chains,
             "channel": must_have,
@@ -162,7 +143,7 @@ async def search_businesses(
         },
     )
     return SearchResults(
-        searched_near=near["name"],
+        searched=searched,
         total_matches=rows[0]["total_matches"] if rows else 0,
         businesses=rows,
     )

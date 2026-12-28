@@ -47,47 +47,41 @@ def test_signed_out_requests_point_to_the_login(server):
     assert metadata["authorization_servers"][0].endswith("/auth/v1")
 
 
-async def test_search_starts_from_the_home_city(server, connect, vendors):
-    async with claude(server, connect("tempe-az")) as client:
-        assert await names(client) == ["Tempe Tuning", "Mesa Tuning"]
-    async with claude(server, connect("mesa-az")) as client:
-        assert await names(client) == ["Mesa Tuning", "Tempe Tuning"]
+async def test_search_covers_the_metro_unless_a_city_is_named(server, connect, vendors):
+    async with claude(server, connect()) as client:
+        assert sorted(await names(client)) == ["Mesa Tuning", "Tempe Tuning"]
+        assert await names(client, city="Tempe") == ["Tempe Tuning", "Mesa Tuning"]
+        assert await names(client, city="Mesa, AZ") == ["Mesa Tuning", "Tempe Tuning"]
 
 
 async def test_search_filters(server, connect, vendors):
-    async with claude(server, connect("tempe-az")) as client:
-        assert await names(client, city="Mesa, AZ") == ["Mesa Tuning", "Tempe Tuning"]
-        assert await names(client, within_miles=2) == ["Tempe Tuning"]
+    async with claude(server, connect()) as client:
+        assert await names(client, city="Tempe", within_miles=2) == ["Tempe Tuning"]
         assert await names(client, must_have="email") == ["Mesa Tuning"]
         assert "TuneCo" in await names(client, include_chains=True)
         with pytest.raises(ToolError, match="Tucson is not covered yet"):
             await names(client, city="Tucson")
 
 
-async def test_changing_home_city_affects_only_that_user(server, connect):
-    dana, sam = connect("tempe-az"), connect("tempe-az")
-    async with claude(server, dana) as client:
-        await client.call_tool("set_home_city", {"city": "Gilbert"})
+async def test_profile(server, connect):
+    async with claude(server, connect()) as client:
         profile = await client.call_tool("get_my_profile")
-        assert profile.structured_content["home_city"] == "Gilbert"
-    async with claude(server, sam) as client:
-        profile = await client.call_tool("get_my_profile")
-        assert profile.structured_content["home_city"] == "Tempe"
+        assert profile.structured_content == {"full_name": "Dana Test", "metro": "Phoenix Metro"}
 
 
 async def test_unfinished_signup_is_explained(server, connect):
-    async with claude(server, connect(city_slug=None)) as client:
+    async with claude(server, connect(metro_slug=None)) as client:
         with pytest.raises(ToolError, match="Finish signing up"):
             await client.call_tool("get_my_profile")
 
 
 def test_people_cannot_read_each_others_profiles(server, connect, db):
-    connect("tempe-az")
-    token = connect("mesa-az")
+    connect()
+    token = connect()
     from offline_commerce.config import settings
 
     response = httpx.get(
         f"{settings.supabase_url}/rest/v1/profiles",
         headers={"apikey": settings.supabase_publishable_key, "Authorization": f"Bearer {token}"},
     )
-    assert [row["city_slug"] for row in response.json()] == ["mesa-az"]
+    assert len(response.json()) == 1

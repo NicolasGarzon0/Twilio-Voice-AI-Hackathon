@@ -1,9 +1,12 @@
-# Offline Commerce
+# Ringaround
+
+The name is a placeholder. It appears on the account pages, in the MCP server and
+in `production.env`.
 
 An MCP server that lets Claude find local businesses, including the ones you can
 only reach by phone or email. Built for the Twilio Voice AI Hackathon.
 
-Phase 1, in this repo today: sign up, pick a city, connect Claude, search real
+Phase 1, in this repo today: sign up, pick a metro area, connect Claude, search real
 businesses in the Phoenix metro. Phase 2 adds the agent that contacts them.
 
 ## How it fits together
@@ -12,7 +15,7 @@ businesses in the Phoenix metro. Phase 2 adds the agent that contacts them.
 | --- | --- | --- |
 | Web service | `offline_commerce/app.py` | Serves the MCP server at `/mcp` and the account pages |
 | MCP tools | `offline_commerce/mcp_server.py` | What Claude can call |
-| Account pages | `offline_commerce/static/` | Sign up, city dropdown, approve Claude |
+| Account pages | `offline_commerce/static/` | Sign up, choose a metro, approve Claude |
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 

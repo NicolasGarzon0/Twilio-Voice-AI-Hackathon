@@ -64,13 +64,13 @@ def connect() -> Callable[..., str]:
         base_url=f"{status['API_URL']}/rest/v1", headers={"apikey": status["PUBLISHABLE_KEY"]}
     )
 
-    def run(city_slug: str | None = "tempe-az") -> str:
+    def run(metro_slug: str | None = "phoenix") -> str:
         email = f"{secrets.token_hex(8)}@example.com"
         signup = auth.post("/signup", json={"email": email, "password": secrets.token_hex(8)})
         signup.raise_for_status()
         account = signup.json()
         as_user = {"Authorization": f"Bearer {account['access_token']}"}
-        if city_slug:
+        if metro_slug:
             rest.post(
                 "/profiles",
                 headers=as_user,
@@ -78,7 +78,7 @@ def connect() -> Callable[..., str]:
                     "id": account["user"]["id"],
                     "full_name": "Dana Test",
                     "phone": "+16025550100",
-                    "city_slug": city_slug,
+                    "metro_slug": metro_slug,
                 },
             ).raise_for_status()
 

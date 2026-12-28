@@ -46,12 +46,16 @@ async def request(method: str, path: str, *, prefer: str = "", **kwargs: Any) ->
 
 
 async def get_contact(**match: str) -> dict | None:
-    """The newest matching contact, with its request."""
+    """The newest matching contact, with its request, and its order if it places one."""
     rows = await request(
         "GET",
         "/contacts",
         params={
-            "select": "*,requests(caller_name,item,details,needed_by)",
+            "select": (
+                "*,requests(caller_name,item,details,needed_by),"
+                "orders(approved_price,customer_phone,accepted_at,"
+                "quotes(price_details,ready_by,conditions))"
+            ),
             "order": "created_at.desc",
             "limit": 1,
             **{column: f"eq.{value}" for column, value in match.items()},
@@ -66,6 +70,10 @@ async def update_contact(contact_id: str, *, only_if: Iterable[str] = (), **chan
     if only_if:
         params["status"] = f"in.({','.join(only_if)})"
     return bool(await request("PATCH", "/contacts", params=params, json=changes))
+
+
+async def update_order(contact_id: str, **changes: Any) -> None:
+    await request("PATCH", "/orders", params={"contact_id": f"eq.{contact_id}"}, json=changes)
 
 
 async def get_lines(contact_id: str) -> list[Line]:

@@ -6,8 +6,16 @@ uv run python -m offline_commerce.agent.rehearse "a dozen cupcakes" --needed-by 
 import argparse
 import asyncio
 
-from offline_commerce.agent.brief import Brief
-from offline_commerce.agent.conversation import Action, CallAgent, HangUp, PressKeys, Say, Wait
+from offline_commerce.agent.brief import Brief, Order
+from offline_commerce.agent.conversation import (
+    AcceptOffer,
+    Action,
+    CallAgent,
+    HangUp,
+    PressKeys,
+    Say,
+    Wait,
+)
 
 
 async def main() -> None:
@@ -17,7 +25,10 @@ async def main() -> None:
     parser.add_argument("--needed-by")
     parser.add_argument("--business", default="Sunrise Bakery")
     parser.add_argument("--caller", default="Dana")
+    parser.add_argument("--order-at", type=float, help="Place an order at this approved price")
+    parser.add_argument("--ready-by", help="The approved ready time, with --order-at")
     args = parser.parse_args()
+    order = None if args.order_at is None else Order(args.order_at, ready_by=args.ready_by)
     over = False
 
     async def act(action: Action) -> None:
@@ -29,12 +40,14 @@ async def main() -> None:
                 print(f"[presses {digits}]")
             case Wait():
                 print("[waits]")
+            case AcceptOffer():
+                print("[accepts the offer]")
             case HangUp():
                 print("[hangs up]")
                 over = True
 
     agent = CallAgent(
-        Brief(args.business, args.caller, args.item, args.details, args.needed_by),
+        Brief(args.business, args.caller, args.item, args.details, args.needed_by, order),
         callback_number="+16025550100",
         act=act,
         record=lambda line: None,

@@ -21,8 +21,9 @@ app = FastAPI(lifespan=mcp_app.lifespan, docs_url=None, redoc_url=None, openapi_
 
 CONTACT_TERMS = (
     "<p>When you ask it to, it can call businesses you pick. An AI assistant asks them"
-    " for a quote and shares your first name and your request. It cannot place an order or"
-    " spend money.</p>"
+    " for a quote and shares your first name and your request. It places an order only after"
+    " you approve that quote, and gives the business your phone number only if you agree. It"
+    " cannot pay for anything.</p>"
     if settings.can_contact
     else "<p>It cannot contact a business or spend money.</p>"
 )

@@ -16,6 +16,7 @@ import pytest
 import websockets
 from fastmcp import Client
 from fastmcp.client.auth import BearerAuth
+from fastmcp.exceptions import ToolError
 from twilio.http.response import Response
 from twilio.request_validator import RequestValidator
 
@@ -487,6 +488,169 @@ async def test_only_twilio_can_use_the_webhooks(server):
             assert (await client.post(f"{server}/twilio/{path}")).status_code == 403
     with pytest.raises(websockets.InvalidStatus):
         await websockets.connect(f"{server.replace('http', 'ws')}/twilio/relay", proxy=None)
+
+
+ORDERED = {**REVIEW, "outcome": "ordered", "confirmation": "Order 12, under Dana"}
+
+
+async def quoted(client, twilio, claude, *shops, **changes):
+    """Collect quotes, and return the request and what get_request says about each."""
+    request = await ask(client, *shops)
+    for call in twilio.sent("Calls")[-len(shops) :]:
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            await listen(line)
+        claude.script = [{**REVIEW, **changes}]
+        await post(call["StatusCallback"], CallStatus="completed")
+    contacts = (await results(client, request))["contacts"]
+    # In the order asked for, as the calls start together.
+    return request, sorted(contacts, key=lambda c: shops.index(c["business_id"]))
+
+
+async def order(client, contact, price=40, **arguments):
+    result = await client.call_tool(
+        "place_order",
+        {"quote_id": contact["quote"]["quote_id"], "approved_price": price, **arguments},
+    )
+    return result.structured_content
+
+
+def accept(price=40, same_terms=True):
+    return ("", ("accept_offer", {"total_price": price, "same_terms": same_terms}))
+
+
+async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        request, [contact, other] = await quoted(
+            client, twilio, claude, shops["Vendor"], shops["Second"]
+        )
+        started = await order(client, contact, customer_phone="+16025550123")
+        assert started == {
+            "request_id": request["request_id"], "business": "Vendor", "is_rehearsal": True
+        }  # fmt: skip
+        with pytest.raises(ToolError, match="already being placed"):
+            await order(client, other)
+
+        call = twilio.sent("Calls")[-1]
+        assert call["To"] == VENDOR
+        claude.requests.clear()
+        claude.script = [
+            "Dana wants the xylophone tuned for $40. Does Friday still work?",
+            accept(),
+        ]
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello, Vendor.")
+            assert "an AI assistant calling for Dana" in await listen(line)
+            await say(line, "Yes.")
+            await listen(line)
+            await say(line, "Yes, forty dollars.")
+            assert "go ahead with the order, for $40 in total" in await listen(line)
+            claude.script = [("Thank you.", ("end_call", {}))]
+            await say(line, "Got it, order 12.")
+            assert await listen(line) == "Thank you."
+            assert "Goodbye" in await listen(line)
+            assert await listen(line) == {"type": "end"}
+        for fact in ("Total price: $40", "Ready: Friday", "Conditions: Cash only", "+16025550123"):
+            assert fact in claude.requests[0]["system"]
+        claude.script = [ORDERED]
+        await post(call["StatusCallback"], CallStatus="completed")
+
+        placed = (await results(client, request))["contacts"][-1]
+        assert placed["outcome"] == "ordered"
+        assert placed["order"] == {"approved_price": 40, "confirmation": "Order 12, under Dana"}
+        with pytest.raises(ToolError, match="already ordered"):
+            await order(client, other)
+
+
+@pytest.mark.parametrize("offer", [accept(45), accept(40, same_terms=False), accept(None)])
+async def test_new_terms_are_never_accepted(server, connect, shops, twilio, claude, db, offer):
+    async with mcp(server, connect()) as client:
+        request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        await order(client, contact)
+        call = twilio.sent("Calls")[-1]
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            await listen(line)
+            claude.script = [offer, "I will ask Dana about that."]
+            await say(line, "It is different now.")
+            assert await listen(line) == "I will ask Dana about that."
+            assert "Not accepted" in json.dumps(claude.requests[-1]["messages"])
+            # A model that insists is stopped.
+            claude.script = [offer, offer]
+            await say(line, "So?")
+            assert await listen(line) == "I have to check that with Dana first."
+            assert "Goodbye" in await listen(line)
+            assert await listen(line) == {"type": "end"}
+        claude.script = [{**ORDERED, "outcome": "changed", "price": 45, "confirmation": None}]
+        await post(call["StatusCallback"], CallStatus="completed")
+        [accepted] = db.execute(
+            "select accepted_at from orders where contact_id = %s", [contact_of(call)]
+        ).fetchone()
+        assert accepted is None
+
+        # The new terms are a quote the person can approve.
+        changed = (await results(client, request))["contacts"][-1]
+        assert (changed["outcome"], changed["quote"]["price"]) == ("changed", 45)
+        await order(client, changed, 45)
+        assert len(twilio.sent("Calls")) == 3
+
+
+async def test_a_call_dropped_after_accepting_is_unclear(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client:
+        request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        await order(client, contact)
+        call = twilio.sent("Calls")[-1]
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            await listen(line)
+            claude.script = [accept()]
+            await say(line, "Forty still works.")
+            await listen(line)
+            # Cancelling now cannot take the order back, so the call is still reviewed.
+            stopped = await client.call_tool(
+                "cancel_request", {"request_id": request["request_id"]}
+            )
+            assert "see if the order was placed" in stopped.content[0].text
+            assert twilio.requests[-1][2] == {"Status": "completed"}
+        claude.script = [{**ORDERED, "outcome": "no_answer", "confirmation": None}]
+        await post(call["StatusCallback"], CallStatus="completed")
+        assert (await results(client, request))["contacts"][-1]["outcome"] == "unclear"
+        with pytest.raises(ToolError, match="may already have placed"):
+            await order(client, contact)
+
+
+async def test_what_cannot_be_ordered(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client, mcp(server, connect()) as stranger:
+        _, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        with pytest.raises(ToolError, match="No such quote"):
+            await order(stranger, contact)
+        with pytest.raises(ToolError, match=r"quote is for \$40\."):
+            await order(client, contact, 50)
+        db.execute(
+            "update contacts set is_rehearsal = false where id = %s",
+            [contact["quote"]["quote_id"]],
+        )
+        with pytest.raises(ToolError, match="turned off"):
+            await order(client, contact)
+        _, [maybe] = await quoted(client, twilio, claude, shops["Second"], outcome="follow_up")
+        with pytest.raises(ToolError, match="not an offer"):
+            await order(client, maybe)
+        db.execute("update contacts set is_rehearsal = true where not is_rehearsal")
+        db.execute("delete from businesses where id = %s", [shops["Vendor"]])
+        with pytest.raises(ToolError, match="no longer listed"):
+            await order(client, contact)
+        assert len(twilio.sent("Calls")) == 2
+
+
+async def test_an_order_call_can_be_cancelled_while_it_rings(
+    server, connect, shops, twilio, claude
+):
+    async with mcp(server, connect()) as client:
+        request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        await order(client, contact)
+        await client.call_tool("cancel_request", {"request_id": request["request_id"]})
+        assert (await results(client, request))["contacts"][-1]["outcome"] == "cancelled"
+        await order(client, contact)  # Nothing was ordered, so another try is fine.
 
 
 def test_approval_page_says_it_can_contact_businesses(server):

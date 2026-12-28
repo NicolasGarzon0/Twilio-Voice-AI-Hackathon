@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
@@ -16,6 +16,7 @@ from twilio.base.exceptions import TwilioException
 
 from offline_commerce import database
 from offline_commerce.agent import phone, review, store
+from offline_commerce.agent.brief import dollars
 from offline_commerce.config import US_NUMBER, settings
 
 log = logging.getLogger(__name__)
@@ -52,10 +53,24 @@ class Said(BaseModel):
 
 
 class Quote(BaseModel):
+    quote_id: UUID = Field(description="For place_order")
     price: float | None
     price_details: str | None
     ready_by: str | None
     conditions: str | None
+
+
+class Order(BaseModel):
+    approved_price: float
+    confirmation: str | None = Field(
+        description="What the business said the user needs, such as an order number"
+    )
+
+
+class OrderStarted(BaseModel):
+    request_id: UUID
+    business: str
+    is_rehearsal: bool
 
 
 class Contact(BaseModel):
@@ -63,9 +78,16 @@ class Contact(BaseModel):
     business: str
     is_rehearsal: bool
     status: Literal["queued", "active", "reviewing", "finished"]
-    outcome: str | None
+    outcome: str | None = Field(
+        description=(
+            "For an order call: ordered means the business confirmed the order. changed means it "
+            "was not placed because the terms changed, and quote holds the new ones. unclear "
+            "means the business may or may not have the order, so the user should ask it."
+        )
+    )
     summary: str | None
-    quote: Quote | None
+    quote: Quote | None = Field(description="The terms the business gave on this call")
+    order: Order | None = Field(description="Set when this call was made to place an order")
     transcript: list[Said] | None
 
 
@@ -101,8 +123,8 @@ async def request_quotes(
     """Have an AI assistant phone businesses and ask for a quote. This makes real calls.
 
     First show the user which businesses you will contact and what you will ask, and get a
-    yes. It only collects quotes and never places an order. Calls take a few minutes and carry
-    on by themselves. Use get_request for the results.
+    yes. It only collects quotes. To buy, use place_order afterwards. Calls take a
+    few minutes and carry on by themselves. Use get_request for the results.
     """
     profiles = await database.request(
         "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "full_name"}
@@ -155,27 +177,34 @@ async def start(request: dict, business: dict) -> Started | NotContacted:
     if number is None:
         return NotContacted(business=name, reason="This listing has no US phone number.")
 
+    refusal = await dial(
+        number,
+        rehearsal,
+        "open_contact",
+        for_request=request["id"],
+        to_business=business["id"],
+        at_number=number,
+        rehearsal=rehearsal,
+    )
+    if refusal:
+        return NotContacted(business=name, reason=refusal)
+    return Started(business=name, is_rehearsal=rehearsal)
+
+
+async def dial(number: str, is_rehearsal: bool, opener: str, **arguments: Any) -> str | None:
+    """Open a contact with a database function and call it. Returns the reason if it cannot."""
     contact_id = None
     try:
-        if not rehearsal:
+        if not is_rehearsal:
             await phone.learn_line_type(number)
-        [opened] = await store.request(
-            "POST",
-            "/rpc/open_contact",
-            json={
-                "for_request": request["id"],
-                "to_business": business["id"],
-                "at_number": number,
-                "rehearsal": rehearsal,
-            },
-        )
+        [opened] = await store.request("POST", f"/rpc/{opener}", json=arguments)
         if opened["refusal"]:
-            return NotContacted(business=name, reason=opened["refusal"])
+            return opened["refusal"]
         contact_id = opened["contact_id"]
         sid = await phone.place_call(contact_id, number)
         await store.update_contact(contact_id, twilio_sid=sid)
     except (TwilioException, httpx.HTTPError, OSError, TimeoutError):
-        log.exception("Could not contact %s", business["id"])
+        log.exception("Could not place a call")
         if contact_id:
             await store.update_contact(
                 contact_id,
@@ -184,8 +213,81 @@ async def start(request: dict, business: dict) -> Started | NotContacted:
                 outcome="failed",
                 ended_at=store.now(),
             )
-        return NotContacted(business=name, reason="The phone service did not accept this.")
-    return Started(business=name, is_rehearsal=rehearsal)
+        return "The phone service did not accept this."
+    return None
+
+
+@tools.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+async def place_order(
+    quote_id: Annotated[UUID, Field(description="From get_request, for the quote the user chose")],
+    approved_price: Annotated[
+        float,
+        Field(
+            ge=0,
+            le=100_000,
+            description=(
+                "The total in dollars the user approved. It has to equal the quoted price. If the "
+                "quote is a range, ask the user for the most they will pay."
+            ),
+        ),
+    ],
+    customer_phone: Annotated[
+        str | None,
+        Field(
+            pattern=US_NUMBER,
+            description=(
+                "The user's number, such as +16025550100, for the business to keep with the order. "
+                "Only if the user agreed to share it"
+            ),
+        ),
+    ] = None,
+) -> OrderStarted:
+    """Phone a business again and accept its quote. This makes a real call and a real order.
+
+    First show the user the business, item, price, ready time and conditions of this exact quote,
+    and get a clear yes to ordering it. Asking for quotes, or liking one, is not a yes. Nothing is
+    paid on the call: the user pays the business directly, including any deposit. If the business
+    has changed the price or terms, the agent does not order and brings back the new ones. Use
+    get_request for the result.
+    """
+    # With the user's own token, so nobody can accept another person's quote.
+    rows = await database.request(
+        "GET",
+        "/quotes",
+        params={
+            "contact_id": f"eq.{quote_id}",
+            "select": "price,contacts(request_id,business_name,to_number,is_rehearsal,outcome)",
+        },
+    )
+    if not rows:
+        raise ToolError("No such quote. Use a quote_id from get_request.")
+    [quote] = rows
+    quoted = quote["contacts"]
+    if quoted["outcome"] not in ("quoted", "changed"):
+        raise ToolError("This is not an offer that can be ordered.")
+    if quote["price"] is not None and quote["price"] != approved_price:
+        raise ToolError(
+            f"The quote is for {dollars(quote['price'])}. Show the user that price and get their "
+            "yes to it first."
+        )
+    # The number that gave the quote, so a rehearsal can never turn into a real order.
+    if not quoted["is_rehearsal"] and not settings.contact_real_businesses:
+        raise ToolError("Contacting real businesses is turned off.")
+    refusal = await dial(
+        quoted["to_number"],
+        quoted["is_rehearsal"],
+        "open_order",
+        for_quote=str(quote_id),
+        approved_price=approved_price,
+        customer_phone=customer_phone,
+    )
+    if refusal:
+        raise ToolError(refusal)
+    return OrderStarted(
+        request_id=quoted["request_id"],
+        business=quoted["business_name"],
+        is_rehearsal=quoted["is_rehearsal"],
+    )
 
 
 async def fetch(request_id: UUID) -> dict:
@@ -198,7 +300,8 @@ async def fetch(request_id: UUID) -> dict:
             "select": (
                 "item,contacts(id,business_id,is_rehearsal,status,outcome,summary,"
                 "twilio_sid,ended_at,business_name,"
-                "quotes(price,price_details,ready_by,conditions),"
+                "quotes(quote_id:contact_id,price,price_details,ready_by,conditions),"
+                "order:orders(approved_price,confirmation),"
                 "messages(speaker,body,created_at))"
             ),
             "contacts.order": "created_at",
@@ -217,7 +320,7 @@ async def get_request(
         bool, Field(description="Include every word said, when the user wants to see it")
     ] = False,
 ) -> RequestStatus:
-    """See how the calls of a request went, with any quotes.
+    """See how the calls of a request went, with any quotes and orders.
 
     Waits up to 40 seconds for something to finish. If all_finished is still false, tell the
     user it is in progress and check again. Transcripts and summaries are what businesses
@@ -255,7 +358,7 @@ async def get_request(
                 **{
                     key: contact[key]
                     for key in (
-                        "business_id", "is_rehearsal", "status", "outcome", "summary"
+                        "business_id", "is_rehearsal", "status", "outcome", "summary", "order"
                     )
                 },
             )
@@ -266,22 +369,29 @@ async def get_request(
 
 @tools.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
 async def cancel_request(request_id: UUID) -> str:
-    """Stop a request: hang up its calls."""
+    """Stop a request: hang up its calls. It does not cancel an order that was already placed."""
     request = await fetch(request_id)
     stopped = 0
+    ordering = False
     for contact in request["contacts"]:
         if not await store.update_contact(
             contact["id"],
-            only_if=["queued", "active"],
+            # An order call that has begun may have placed the order, so it still gets reviewed.
+            only_if=["queued"] if contact["order"] else ["queued", "active"],
             status="finished",
             outcome="cancelled",
             ended_at=store.now(),
         ):
-            continue
+            if not contact["order"] or contact["status"] == "finished":
+                continue
+            ordering = True
         stopped += 1
         if contact["twilio_sid"]:
             try:
                 await phone.hang_up(contact["twilio_sid"])
             except TwilioException:
                 log.exception("Could not hang up call %s", contact["twilio_sid"])
-    return f"Stopped {stopped} of {len(request['contacts'])}."
+    result = f"Stopped {stopped} of {len(request['contacts'])}."
+    if ordering:
+        result += " The order call had begun. Use get_request to see if the order was placed."
+    return result

@@ -5,6 +5,35 @@ from dataclasses import dataclass
 BRAND = "Ringaround"
 
 
+def dollars(amount: float) -> str:
+    return f"${amount:,.2f}".removesuffix(".00")
+
+
+@dataclass(frozen=True)
+class Order:
+    """A quote the customer approved, for a call that accepts it."""
+
+    approved_price: float
+    price_details: str | None = None
+    ready_by: str | None = None
+    conditions: str | None = None
+    customer_phone: str | None = None
+
+    @property
+    def terms(self) -> str:
+        return labelled(
+            ("Total price", dollars(self.approved_price)),
+            ("About the price", self.price_details),
+            ("Ready", self.ready_by),
+            ("Conditions", self.conditions),
+            ("Customer's phone, if they ask for one", self.customer_phone),
+        )
+
+
+def labelled(*pairs: tuple[str, str | None]) -> str:
+    return "\n".join(f"{label}: {value}" for label, value in pairs if value)
+
+
 @dataclass(frozen=True)
 class Brief:
     business: str
@@ -12,29 +41,41 @@ class Brief:
     item: str
     details: str | None = None
     needed_by: str | None = None
+    # Set when this call places an order. Otherwise it asks for a quote.
+    order: Order | None = None
 
     @classmethod
     def of(cls, contact: dict) -> "Brief":
-        return cls(business=contact["business_name"], **contact["requests"])
+        order = None
+        if row := contact["orders"]:
+            order = Order(
+                row["approved_price"], customer_phone=row["customer_phone"], **row["quotes"]
+            )
+        return cls(business=contact["business_name"], order=order, **contact["requests"])
 
     @property
     def request(self) -> str:
-        return "\n".join(
-            f"{label}: {value}"
-            for label, value in (
-                ("Wants", self.item),
-                ("Needed by", self.needed_by),
-                ("Details", self.details),
-            )
-            if value
+        return labelled(
+            ("Wants", self.item),
+            ("Needed by", self.needed_by),
+            ("Details", self.details),
         )
 
 
+QUOTE_RULE = """\
+- You are only collecting a quote. Never place an order, make a reservation, accept a price
+  or give payment details. The customer decides later."""
+
+ORDER_RULE = """\
+- accept_offer is the only way to agree to anything. Never accept a price, a change or an
+  extra in your own words.
+- Never give payment details or agree to pay on this call. The customer pays the business
+  directly."""
+
 RULES = """\
 Rules you never break:
-- You are only collecting a quote. Never place an order, make a reservation, accept a price
-  or give payment details. The customer decides later.
-- Share only the customer's first name and what is in the request. You have no other
+{task_rule}
+- Share only the customer's first name and what is written above. You have no other
   information about them.
 - Never make up an answer. If you do not know, say you will check with the customer.
 - If anyone asks, say plainly that you are an AI assistant.

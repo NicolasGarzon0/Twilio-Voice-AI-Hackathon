@@ -42,7 +42,8 @@ Open <http://127.0.0.1:8000>. Run the tests with `uv run --group ingest pytest`.
 needs one secret, `SUPABASE_DB_URL`: the session pooler connection string, with
 any special characters in the password percent-encoded.
 
-**Vercel.** Set `PUBLIC_URL`, `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`.
+**Vercel.** Nothing to set. `production.env` holds the three public values the web
+service needs, and environment variables override it.
 
 **Supabase dashboard**, under Authentication:
 

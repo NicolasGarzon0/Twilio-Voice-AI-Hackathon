@@ -127,7 +127,7 @@ async def inbound(request: Request) -> Response:
         menu = Gather(num_digits=1, action=phone.webhook("/twilio/voice/inbound"))
         menu.say(
             f"Hello, this is {BRAND}. We are an AI assistant that calls local businesses to get "
-            "quotes for customers. To stop calls and texts from us, press 1. Otherwise, there is "
+            "quotes for customers. To stop calls from us, press 1. Otherwise, there is "
             "nothing you need to do."
         )
         response.append(menu)

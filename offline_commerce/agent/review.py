@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 from typing import Literal
 
 import anthropic
@@ -18,7 +17,7 @@ log = logging.getLogger(__name__)
 TRANSCRIPT_WAIT_SECONDS = 5
 
 PROMPT = """\
-An AI assistant contacted {business} by {channel} to get a quote for a customer.
+An AI assistant called {business} to get a quote for a customer.
 
 <request>
 {request}
@@ -47,9 +46,6 @@ class Review(BaseModel):
     price_details: str | None = Field(description="Ranges, fees, or what the price includes")
     ready_by: str | None = Field(description="When it would be ready, in their terms")
     conditions: str | None = Field(description="Deposits, minimums, pickup only and so on")
-    text_permission: str | None = Field(
-        description="Their exact words agreeing to be texted. Null unless they clearly agreed"
-    )
     do_not_contact: bool = Field(description="They asked not to be contacted again")
 
 
@@ -66,8 +62,7 @@ async def finish(contact_id: str) -> None:
 
     lines = await store.get_lines(contact_id)
     if contact["outcome"] or not any(line.speaker == "business" for line in lines):
-        silence = "no_answer" if contact["channel"] == "call" else "no_reply"
-        await close(contact_id, outcome=contact["outcome"] or silence)
+        await close(contact_id, outcome=contact["outcome"] or "no_answer")
         return
 
     review = await read(contact, lines)
@@ -85,15 +80,8 @@ async def finish(contact_id: str) -> None:
             },
         )
     # In a rehearsal the number is ours, so nothing said on it is a business's wish.
-    if not contact["is_rehearsal"]:
-        if review.do_not_contact:
-            await store.remember_number(contact["to_number"], blocked_at=now())
-        elif review.text_permission and was_said(review.text_permission, lines):
-            await store.remember_number(
-                contact["to_number"],
-                text_allowed_at=now(),
-                text_allowed_words=review.text_permission,
-            )
+    if review.do_not_contact and not contact["is_rehearsal"]:
+        await store.remember_number(contact["to_number"], blocked_at=now())
     await close(contact_id, outcome=review.outcome, summary=review.summary)
 
 
@@ -105,7 +93,6 @@ async def read(contact: dict, lines: list[Line]) -> Review | None:
     brief = Brief.of(contact)
     prompt = PROMPT.format(
         business=brief.business,
-        channel="phone" if contact["channel"] == "call" else "text message",
         request=brief.request,
         transcript="\n".join(f"{line.speaker}: {line.body}" for line in lines),
     )
@@ -126,13 +113,3 @@ async def read(contact: dict, lines: list[Line]) -> Review | None:
         log.error("Review of contact %s stopped with %s", contact["id"], reply.stop_reason)
         return None
     return reply.parsed_output
-
-
-def was_said(quote: str, lines: list[Line]) -> bool:
-    """Whether the business really said this. Consent is never taken on a model's word."""
-
-    def plain(text: str) -> str:
-        return " ".join(re.findall(r"[a-z0-9']+", text.lower()))
-
-    said = " ".join(plain(line.body) for line in lines if line.speaker == "business")
-    return bool(plain(quote)) and f" {plain(quote)} " in f" {said} "

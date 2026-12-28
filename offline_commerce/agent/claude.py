@@ -6,8 +6,8 @@ from offline_commerce.config import settings
 
 # Someone is waiting on the line, so the first word has to come quickly.
 CALL_MODEL = "claude-haiku-5-5"
-# Nobody is waiting on these, so accuracy wins.
-TEXT_MODEL = REVIEW_MODEL = "claude-opus-5-6"
+# Nobody is waiting on this one, so accuracy wins.
+REVIEW_MODEL = "claude-opus-5-6"
 
 
 def client(**options: float) -> AsyncAnthropic:

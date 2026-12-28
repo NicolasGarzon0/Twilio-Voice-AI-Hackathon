@@ -7,7 +7,7 @@ An MCP server that lets Claude find local businesses, including the ones you can
 only reach by phone. Built for the Twilio Voice AI Hackathon.
 
 In this repo today: sign up, pick a metro area, connect Claude, search real businesses
-in the Phoenix metro, and an AI agent that calls or texts them for a quote. The agent
+in the Phoenix metro, and an AI agent that calls them for a quote. The agent
 stays off until its keys are set, and never reaches a real business until that is
 turned on too.
 
@@ -21,7 +21,6 @@ turned on too.
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
-| Texts | `offline_commerce/agent/texts.py` | First text, replies and STOP |
 | Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `cancel_request` |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
@@ -48,10 +47,9 @@ The agent collects quotes. It never places an order.
 
 - Real businesses are called only on numbers Twilio identifies as landlines, because US
   robocall rules (47 CFR 64.1200) cover AI voices and need prior consent for mobiles.
-- Real businesses are texted only after they agreed on a call. Their words are saved.
 - 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most.
-- 10 contacts per person and 20 overall in 24 hours, which caps a day near $7.
-- STOP by text, or pressing 1 when calling back, blocks a number for good.
+- 10 calls per person and 20 overall in 24 hours, which caps a day near $7.
+- Pressing 1 when calling back, or asking during a call, blocks a number for good.
 
 ## Run it locally
 
@@ -99,10 +97,9 @@ Also set `TEST_PHONE` to your own mobile. Calls meant for real listings go there
 
 1. Upgrade the account. Trials cannot use ConversationRelay.
 2. Accept the AI and ML features addendum, under Voice, Settings, Privacy & Security.
-3. Buy a US local number with voice and SMS.
-4. In the number's settings, point incoming calls to `{PUBLIC_URL}/twilio/voice/inbound`
-   and incoming messages to `{PUBLIC_URL}/twilio/text`, both as POST webhooks.
-5. For texts only: register for A2P 10DLC. Calls work without it.
+3. Buy a US local number with voice.
+4. In the number's settings, point incoming calls to
+   `{PUBLIC_URL}/twilio/voice/inbound` as a POST webhook.
 
 **Supabase dashboard**, under Authentication:
 

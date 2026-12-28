@@ -1,4 +1,4 @@
--- Phase 2: contacting businesses by phone call and text.
+-- Phase 2: contacting businesses by phone.
 -- Only the web service writes here, with the secret key. People read their own rows.
 
 -- Local time decides when a business may be contacted. Without it, none in the metro are.
@@ -24,7 +24,6 @@ create table public.contacts (
   -- Reloading the listings deletes the bad ones, so the name is kept here.
   business_id uuid references public.businesses (id) on delete set null,
   business_name text not null,
-  channel text not null check (channel in ('call', 'text')),
   to_number text not null check (to_number ~ '^\+1[2-9][0-9]{9}$'),
   -- True when the number is one of ours, so no real business is reached.
   is_rehearsal boolean not null,
@@ -32,7 +31,7 @@ create table public.contacts (
     check (status in ('queued', 'active', 'reviewing', 'finished')),
   outcome text check (outcome in (
     'quoted', 'unavailable', 'follow_up', 'declined', 'wrong_number',
-    'voicemail', 'no_answer', 'no_reply', 'failed', 'cancelled')),
+    'voicemail', 'no_answer', 'failed', 'cancelled')),
   summary text,
   twilio_sid text unique,
   transcript_complete boolean not null default false,
@@ -52,8 +51,6 @@ create table public.messages (
   contact_id uuid not null references public.contacts (id) on delete cascade,
   speaker text not null check (speaker in ('agent', 'business')),
   body text not null,
-  -- Set on texts, so one that Twilio delivers twice is handled once.
-  twilio_sid text unique,
   created_at timestamptz not null default now()
 );
 create index messages_contact_id_idx on public.messages (contact_id, created_at);
@@ -71,9 +68,6 @@ create table public.quotes (
 create table public.phone_numbers (
   number text primary key,
   line_type text,
-  text_allowed_at timestamptz,
-  -- The business's own words, kept as proof of consent.
-  text_allowed_words text,
   blocked_at timestamptz
 );
 
@@ -84,7 +78,6 @@ language sql set search_path = '' as $$
     status = case when heard.back then 'reviewing' else 'finished' end,
     outcome = case
       when heard.back then null
-      when c.channel = 'text' then 'no_reply'
       else 'failed'
     end,
     transcript_complete = true,
@@ -95,8 +88,7 @@ language sql set search_path = '' as $$
     ) as back
     from public.contacts o
     where o.status in ('queued', 'active')
-      and o.created_at < now() - case o.channel
-        when 'call' then interval '10 minutes' else interval '24 hours' end
+      and o.created_at < now() - interval '10 minutes'
   ) heard
   where c.id = heard.id;
 $$;
@@ -106,7 +98,6 @@ $$;
 create function public.open_contact(
   for_request uuid,
   to_business uuid,
-  by_channel text,
   at_number text,
   rehearsal boolean
 ) returns table (contact_id uuid, refusal text)
@@ -145,11 +136,8 @@ begin
 
     -- US rules treat an AI voice as a robocall. Calling a mobile, or a number that
     -- pays for incoming calls, needs consent we do not have.
-    if by_channel = 'call'
-      and coalesce(known.line_type, 'unknown') not in ('landline', 'fixedVoip') then
+    if coalesce(known.line_type, 'unknown') not in ('landline', 'fixedVoip') then
       refusal := 'AI calls are only allowed to business landlines, and this is not a known one.';
-    elsif by_channel = 'text' and known.text_allowed_at is null then
-      refusal := 'This business has not agreed to receive texts. Call it instead.';
     elsif coalesce(local_hour, 0) not between 8 and 19 then
       refusal := 'Businesses are only contacted between 8 AM and 8 PM their time.';
     elsif (
@@ -162,8 +150,8 @@ begin
 
   if refusal is null then
     insert into public.contacts
-      (request_id, business_id, business_name, channel, to_number, is_rehearsal)
-    select for_request, b.id, b.name, by_channel, at_number, rehearsal
+      (request_id, business_id, business_name, to_number, is_rehearsal)
+    select for_request, b.id, b.name, at_number, rehearsal
     from public.businesses b where b.id = to_business
     returning id into contact_id;
   end if;
@@ -194,7 +182,7 @@ grant select, insert, update, delete on public.requests, public.contacts, public
   public.quotes, public.phone_numbers to service_role;
 
 revoke execute on function public.close_stale_contacts() from public, anon, authenticated;
-revoke execute on function public.open_contact(uuid, uuid, text, text, boolean)
+revoke execute on function public.open_contact(uuid, uuid, text, boolean)
   from public, anon, authenticated;
 grant execute on function public.close_stale_contacts() to service_role;
-grant execute on function public.open_contact(uuid, uuid, text, text, boolean) to service_role;
+grant execute on function public.open_contact(uuid, uuid, text, boolean) to service_role;

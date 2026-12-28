@@ -83,16 +83,6 @@ async def hang_up(call_sid: str) -> None:
     await twilio().calls(call_sid).update_async(status="completed")
 
 
-async def send_text(contact_id: str, to: str, body: str) -> str:
-    message = await twilio().messages.create_async(
-        to=to,
-        from_=settings.twilio_phone_number,
-        body=body,
-        status_callback=webhook("/twilio/text/status", contact=contact_id),
-    )
-    return message.sid
-
-
 async def learn_line_type(number: str) -> None:
     """Look up whether a number is a landline, once."""
     known = await store.request("GET", "/phone_numbers", params={"number": f"eq.{number}"})

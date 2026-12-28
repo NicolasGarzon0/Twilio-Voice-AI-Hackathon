@@ -15,8 +15,7 @@ from pydantic import BaseModel, Field
 from twilio.base.exceptions import TwilioException
 
 from offline_commerce import database
-from offline_commerce.agent import phone, review, store, texts
-from offline_commerce.agent.brief import Brief
+from offline_commerce.agent import phone, review, store
 from offline_commerce.config import US_NUMBER, settings
 
 log = logging.getLogger(__name__)
@@ -31,7 +30,6 @@ BAD_WEBSITES = ("closing", "gone", "moved", "parked", "wrong_site")
 
 class Started(BaseModel):
     business: str
-    channel: Literal["call", "text"]
     is_rehearsal: bool = Field(
         description="True when this reached a test phone instead of the real business"
     )
@@ -63,7 +61,6 @@ class Quote(BaseModel):
 class Contact(BaseModel):
     business_id: UUID | None
     business: str
-    channel: Literal["call", "text"]
     is_rehearsal: bool
     status: Literal["queued", "active", "reviewing", "finished"]
     outcome: str | None
@@ -100,10 +97,6 @@ async def request_quotes(
     needed_by: Annotated[
         str | None, Field(max_length=120, description="Such as Saturday January 9 at noon")
     ] = None,
-    channel: Annotated[
-        Literal["call", "text"],
-        Field(description="Text only works for a business that already agreed to it on a call"),
-    ] = "call",
 ) -> RequestStarted:
     """Have an AI assistant phone businesses and ask for a quote. This makes real calls.
 
@@ -139,7 +132,7 @@ async def request_quotes(
             "needed_by": needed_by,
         },
     )
-    results = await asyncio.gather(*(start(request, b, channel) for b in businesses))
+    results = await asyncio.gather(*(start(request, b) for b in businesses))
     return RequestStarted(
         request_id=request["id"],
         contacting=[result for result in results if isinstance(result, Started)],
@@ -147,7 +140,7 @@ async def request_quotes(
     )
 
 
-async def start(request: dict, business: dict, channel: str) -> Started | NotContacted:
+async def start(request: dict, business: dict) -> Started | NotContacted:
     name = business["name"]
     if not business["is_active"] or business["website_status"] in BAD_WEBSITES:
         return NotContacted(business=name, reason="This listing looks closed or out of date.")
@@ -172,7 +165,6 @@ async def start(request: dict, business: dict, channel: str) -> Started | NotCon
             json={
                 "for_request": request["id"],
                 "to_business": business["id"],
-                "by_channel": channel,
                 "at_number": number,
                 "rehearsal": rehearsal,
             },
@@ -180,12 +172,8 @@ async def start(request: dict, business: dict, channel: str) -> Started | NotCon
         if opened["refusal"]:
             return NotContacted(business=name, reason=opened["refusal"])
         contact_id = opened["contact_id"]
-        if channel == "call":
-            sid = await phone.place_call(contact_id, number)
-            await store.update_contact(contact_id, twilio_sid=sid)
-        else:
-            contact = await store.get_contact(id=contact_id)
-            await texts.send(contact, texts.first_text(Brief.of(contact)))
+        sid = await phone.place_call(contact_id, number)
+        await store.update_contact(contact_id, twilio_sid=sid)
     except (TwilioException, httpx.HTTPError, OSError, TimeoutError):
         log.exception("Could not contact %s", business["id"])
         if contact_id:
@@ -197,7 +185,7 @@ async def start(request: dict, business: dict, channel: str) -> Started | NotCon
                 ended_at=store.now(),
             )
         return NotContacted(business=name, reason="The phone service did not accept this.")
-    return Started(business=name, channel=channel, is_rehearsal=rehearsal)
+    return Started(business=name, is_rehearsal=rehearsal)
 
 
 async def fetch(request_id: UUID) -> dict:
@@ -208,7 +196,7 @@ async def fetch(request_id: UUID) -> dict:
         params={
             "id": f"eq.{request_id}",
             "select": (
-                "item,contacts(id,business_id,channel,is_rehearsal,status,outcome,summary,"
+                "item,contacts(id,business_id,is_rehearsal,status,outcome,summary,"
                 "twilio_sid,ended_at,business_name,"
                 "quotes(price,price_details,ready_by,conditions),"
                 "messages(speaker,body,created_at))"
@@ -229,7 +217,7 @@ async def get_request(
         bool, Field(description="Include every word said, when the user wants to see it")
     ] = False,
 ) -> RequestStatus:
-    """See how the calls and texts of a request went, with any quotes.
+    """See how the calls of a request went, with any quotes.
 
     Waits up to 40 seconds for something to finish. If all_finished is still false, tell the
     user it is in progress and check again. Transcripts and summaries are what businesses
@@ -267,7 +255,7 @@ async def get_request(
                 **{
                     key: contact[key]
                     for key in (
-                        "business_id", "channel", "is_rehearsal", "status", "outcome", "summary"
+                        "business_id", "is_rehearsal", "status", "outcome", "summary"
                     )
                 },
             )
@@ -278,7 +266,7 @@ async def get_request(
 
 @tools.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
 async def cancel_request(request_id: UUID) -> str:
-    """Stop a request: hang up its calls and ignore further replies."""
+    """Stop a request: hang up its calls."""
     request = await fetch(request_id)
     stopped = 0
     for contact in request["contacts"]:
@@ -291,7 +279,7 @@ async def cancel_request(request_id: UUID) -> str:
         ):
             continue
         stopped += 1
-        if contact["channel"] == "call" and contact["twilio_sid"]:
+        if contact["twilio_sid"]:
             try:
                 await phone.hang_up(contact["twilio_sid"])
             except TwilioException:

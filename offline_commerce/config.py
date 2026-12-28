@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     twilio_auth_token: SecretStr | None = None
     twilio_phone_number: str | None = Field(None, pattern=US_NUMBER)
 
-    # Real listings are never contacted while this is off. Calls and texts meant for
-    # them go to test_phone, or nowhere without one.
+    # Real listings are never contacted while this is off. Calls meant for them go
+    # to test_phone, or nowhere without one.
     contact_real_businesses: bool = False
     test_phone: str | None = Field(None, pattern=US_NUMBER)
 

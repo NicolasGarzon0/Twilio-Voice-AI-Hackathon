@@ -22,7 +22,7 @@ def now() -> str:
 
 @dataclass
 class Line:
-    """One thing said on a call or sent in a text."""
+    """One thing said on a call."""
 
     speaker: Literal["agent", "business"]
     body: str
@@ -81,14 +81,15 @@ async def get_lines(contact_id: str) -> list[Line]:
     return [Line(**row) for row in rows]
 
 
-async def save_line(contact_id: str, line: Line, twilio_sid: str | None = None) -> bool:
-    """Save a line, or its new wording. False if this text was already saved."""
-    row = {**asdict(line), "contact_id": contact_id, "twilio_sid": twilio_sid}
-    if twilio_sid:
-        params, prefer = {"on_conflict": "twilio_sid"}, "resolution=ignore-duplicates"
-    else:
-        params, prefer = {"on_conflict": "id"}, "resolution=merge-duplicates"
-    return bool(await request("POST", "/messages", params=params, prefer=prefer, json=row))
+async def save_line(contact_id: str, line: Line) -> None:
+    """Save a line, or its new wording."""
+    await request(
+        "POST",
+        "/messages",
+        params={"on_conflict": "id"},
+        prefer="resolution=merge-duplicates",
+        json={**asdict(line), "contact_id": contact_id},
+    )
 
 
 async def remember_number(number: str, **facts: Any) -> None:

@@ -1,4 +1,4 @@
-"""The whole calling and texting flow, with stand-ins for Twilio and Claude."""
+"""The whole calling flow, with stand-ins for Twilio and Claude."""
 
 import json
 import os
@@ -20,10 +20,6 @@ from twilio.http.response import Response
 from twilio.request_validator import RequestValidator
 
 from offline_commerce.agent import phone, tools, voice
-from offline_commerce.agent.brief import Brief
-from offline_commerce.agent.review import was_said
-from offline_commerce.agent.store import Line
-from offline_commerce.agent.texts import first_text
 from offline_commerce.config import settings
 
 VENDOR, SECOND, LISTING, TEST_PHONE = (f"+1602555010{n}" for n in range(5, 9))
@@ -250,12 +246,11 @@ REVIEW = {
     "price_details": None,
     "ready_by": "Friday",
     "conditions": "Cash only",
-    "text_permission": "yes you can text us",
     "do_not_contact": False,
 }
 
 
-async def test_a_call_from_request_to_quote(server, connect, shops, twilio, claude):
+async def test_a_call_from_request_to_quote(server, connect, shops, twilio, claude, db):
     claude.script = [
         "Can you tune a xylophone, and what would it cost?",
         ("Thank you so much.", ("end_call", {})),
@@ -263,9 +258,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
     ]
     async with mcp(server, connect()) as client:
         request = await ask(client, shops["Vendor"], needed_by="Friday")
-        assert request["contacting"] == [
-            {"business": "Vendor", "channel": "call", "is_rehearsal": True}
-        ]
+        assert request["contacting"] == [{"business": "Vendor", "is_rehearsal": True}]
         [call] = twilio.sent("Calls")
         assert (call["To"], call["From"]) == (VENDOR, settings.twilio_phone_number)
         contact = contact_of(call)
@@ -280,16 +273,18 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
             assert "being transcribed" in introduction
             await say(line, "Yes it is.")
             assert await listen(line) == "Can you tune a xylophone, and what would it cost?"
-            await say(line, "Forty dollars, Friday, cash only, and yes, you can text us.")
+            await say(line, "Forty dollars, Friday, cash only.")
             assert await listen(line) == "Thank you so much."
             assert "6 0 2, 5 5 5, 0 1 9 9" in await listen(line)
             assert await listen(line) == {"type": "end"}
         await post(call["StatusCallback"], CallStatus="completed")
 
+        # Reloading the listings can delete a business. What it said must stay.
+        db.execute("delete from businesses where id = %s", [shops["Vendor"]])
         status = await results(client, request, include_transcripts=True)
         assert status["all_finished"]
         [result] = status["contacts"]
-        assert result["outcome"] == "quoted"
+        assert (result["business"], result["outcome"]) == ("Vendor", "quoted")
         assert result["quote"]["price"] == 40
         assert [said["speaker"] for said in result["transcript"]] == [
             "business", "agent", "business", "agent", "business", "agent", "agent"
@@ -396,38 +391,30 @@ async def test_a_failed_review_is_tried_again(
         assert (await results(client, request))["contacts"][0]["outcome"] == "quoted"
 
 
-async def test_texting(server, connect, shops, twilio, claude, db):
-    claude.script = [
-        {"text": "What would it cost?", "finished": False},
-        {"text": "Thank you!", "finished": True},
-        REVIEW,
-    ]
-    inbox = f"{server}/twilio/text"
+async def test_calling_back_to_opt_out(server, connect, shops, twilio, claude):
     async with mcp(server, connect()) as client:
-        request = await ask(client, shops["Vendor"], channel="text")
-        await post(inbox, From=VENDOR, Body="We can do that", MessageSid="SM1")
-        await post(inbox, From=VENDOR, Body="We can do that", MessageSid="SM1")
-        await post(inbox, From=VENDOR, Body="$40 Friday", MessageSid="SM2")
-        # Reloading the listings can delete a business. What it said must stay.
-        db.execute("delete from businesses where id = %s", [shops["Vendor"]])
-        [contact] = (await results(client, request))["contacts"]
-        assert (contact["business"], contact["outcome"]) == ("Vendor", "quoted")
-        bodies = [text["Body"] for text in twilio.sent("Messages")]
-        assert "AI assistant" in bodies[0] and "Reply STOP" in bodies[0]
-        assert bodies[1:] == ["What would it cost?", "Thank you!"]
-
-
-async def test_stop_blocks_calls_and_texts(server, connect, shops, twilio, claude):
-    async with mcp(server, connect()) as client:
-        request = await ask(client, shops["Vendor"], channel="text")
-        await post(f"{server}/twilio/text", From=VENDOR, Body="Stop", MessageSid="SM3")
-        assert (await results(client, request))["contacts"][0]["outcome"] == "declined"
-        again = await ask(client, shops["Vendor"])
-        assert "asked not to be contacted" in again["not_contacted"][0]["reason"]
-
-        await post(f"{server}/twilio/voice/inbound", From=SECOND, Digits="1")
-        assert (await ask(client, shops["Second"]))["contacting"] == []
+        menu = await post(f"{server}/twilio/voice/inbound", From=VENDOR)
+        assert "press 1" in menu.text
+        await post(f"{server}/twilio/voice/inbound", From=VENDOR, Digits="1")
+        refused = await ask(client, shops["Vendor"])
+        assert "asked not to be contacted" in refused["not_contacted"][0]["reason"]
     assert twilio.sent("Calls") == []
+
+
+async def test_asking_on_a_call_to_opt_out(
+    server, connect, shops, twilio, claude, midday, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Listing"])
+        [call] = twilio.sent("Calls")
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Do not call us again.")
+            await listen(line)
+        claude.script = [{**REVIEW, "outcome": "declined", "do_not_contact": True}]
+        await post(call["StatusCallback"], CallStatus="completed")
+        refused = await ask(client, shops["Listing"])
+        assert "asked not to be contacted" in refused["not_contacted"][0]["reason"]
 
 
 async def test_real_listings_are_only_reached_when_turned_on(
@@ -435,8 +422,8 @@ async def test_real_listings_are_only_reached_when_turned_on(
 ):
     async with mcp(server, connect()) as client:
 
-        async def refusal(**arguments):
-            answer = await ask(client, shops["Listing"], **arguments)
+        async def refusal():
+            answer = await ask(client, shops["Listing"])
             return answer["not_contacted"][0]["reason"] if answer["not_contacted"] else None
 
         assert "turned off" in await refusal()
@@ -445,7 +432,6 @@ async def test_real_listings_are_only_reached_when_turned_on(
         assert twilio.sent("Calls")[-1]["To"] == TEST_PHONE
 
         monkeypatch.setattr(settings, "contact_real_businesses", True)
-        assert "has not agreed to receive texts" in await refusal(channel="text")
         set_local_hour(db, 21)
         assert "between 8 AM and 8 PM" in await refusal()
         set_local_hour(db, 12)
@@ -462,33 +448,6 @@ async def test_real_listings_are_only_reached_when_turned_on(
         assert "only allowed to business landlines" in await refusal()
         db.execute("update businesses set is_active = false where id = %s", [shops["Listing"]])
         assert "looks closed" in await refusal()
-
-
-async def test_consent_to_texts_is_kept_with_their_words(
-    server, connect, shops, twilio, claude, midday, db, monkeypatch
-):
-    monkeypatch.setattr(settings, "contact_real_businesses", True)
-    async with mcp(server, connect()) as client:
-        await ask(client, shops["Listing"])
-        [call] = twilio.sent("Calls")
-        async with on_the_phone(contact_of(call)) as line:
-            await say(line, "Forty dollars, and yes, you can text us.")
-            await listen(line)
-        claude.script = [REVIEW]
-        await post(call["StatusCallback"], CallStatus="completed")
-        words = db.execute(
-            "select text_allowed_words from phone_numbers where number = %s", [LISTING]
-        ).fetchone()
-        assert words == ("yes you can text us",)
-        assert (await ask(client, shops["Listing"], channel="text"))["contacting"]
-
-
-def test_consent_must_have_been_said():
-    lines = [Line("agent", "May we text you?"), Line("business", "Um, sure. Go ahead!")]
-    assert was_said("sure, go ahead", lines)
-    assert not was_said("yes", lines)
-    assert not was_said("may we text you", lines)
-    assert not was_said("", lines)
 
 
 async def test_requests_are_private_and_can_be_cancelled(server, connect, shops, twilio, claude):
@@ -512,8 +471,8 @@ async def test_the_daily_limit(server, connect, shops, twilio, db):
         db.execute(
             """
             insert into contacts
-              (request_id, business_name, channel, to_number, is_rehearsal, status, outcome)
-            select %s, %s, 'call', %s, true, 'finished', 'no_answer' from generate_series(1, 9)
+              (request_id, business_name, to_number, is_rehearsal, status, outcome)
+            select %s, %s, %s, true, 'finished', 'no_answer' from generate_series(1, 9)
             """,
             [request["request_id"], "Vendor", VENDOR],
         )
@@ -523,20 +482,15 @@ async def test_the_daily_limit(server, connect, shops, twilio, db):
 
 async def test_only_twilio_can_use_the_webhooks(server):
     async with httpx.AsyncClient() as client:
-        for path in ("voice/inbound", "voice/relay-ended", "text", "voice/answer?contact=1"):
+        for path in ("voice/inbound", "voice/relay-ended", "voice/answer?contact=1"):
             assert (await client.post(f"{server}/twilio/{path}")).status_code == 403
     with pytest.raises(websockets.InvalidStatus):
         await websockets.connect(f"{server.replace('http', 'ws')}/twilio/relay", proxy=None)
 
 
-def test_the_first_text_says_who_and_how_to_stop():
-    text = first_text(Brief("Vendor", "Dana", "a cake", needed_by="Friday"))
-    assert "AI assistant" in text and "Needed by: Friday." in text and "STOP" in text
-
-
 def test_approval_page_says_it_can_contact_businesses(server):
     page = httpx.get(f"{server}/oauth/consent").text
-    assert "call or text businesses you pick" in page and "{{" not in page
+    assert "call businesses you pick" in page and "{{" not in page
 
 
 def test_without_keys_nothing_can_be_contacted():

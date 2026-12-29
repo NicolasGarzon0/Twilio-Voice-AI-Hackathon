@@ -1,7 +1,8 @@
 """The live call card inside Claude: its page, and the tools that only the page calls.
 
 The page is an MCP App. Claude shows it beside a tool's result, in a sandbox that can reach
-nothing but this server's tools, and it asks `watch_request` for news every two seconds.
+nothing but this server's tools. It asks `watch_request` for news every two seconds during a
+call, and less often between calls, so retries and shops that call back show up by themselves.
 """
 
 import logging
@@ -51,6 +52,10 @@ class Question(BaseModel):
 
 class LiveCall(BaseModel):
     contact_id: UUID
+    called_at: datetime
+    they_called: bool
+    is_retry: bool
+    is_replaced: bool = Field(description="True when a later call says more")
     business: str
     is_rehearsal: bool
     status: str
@@ -71,6 +76,7 @@ class LiveRequest(BaseModel):
     suggestion: str | None = Field(description="Which offer fits best, when there are several")
     calls: list[LiveCall]
     planned: list[Planned]
+    is_over: bool = Field(description="True when no later call can change anything")
 
 
 @tools.resource(
@@ -84,8 +90,11 @@ def page() -> str:
 
 
 @tools.tool(app=ONLY_THE_CARD, annotations=READS)
-async def watch_request(request_id: UUID) -> LiveRequest:
-    """For the live call card: everything it shows about a request, as of now."""
+async def watch_request(request_id: UUID, on_screen: bool = True) -> LiveRequest:
+    """For the live call card: everything it shows about a request, as of now.
+
+    `on_screen` is false while the person has the page open but looks at something else.
+    """
     request = await fetch(request_id)
     calls = request["contacts"]
     now = datetime.now(UTC)
@@ -94,27 +103,31 @@ async def watch_request(request_id: UUID) -> LiveRequest:
         request = await fetch(request_id)
     elif await finish_stuck(calls):
         request = await fetch(request_id)
-    elif any(c["status"] in OPEN for c in calls):
-        seen = request["watched_at"]
-        if seen is None or at(seen) < now - WATCH_EVERY:
-            await store.request(
-                "PATCH",
-                "/requests",
-                params={"id": f"eq.{request_id}"},
-                json={"watched_at": store.now()},
-            )
+    # Also between calls, so the agent knows it can ask from the start when a shop calls back.
+    seen = request["watched_at"]
+    if on_screen and (seen is None or at(seen) < now - WATCH_EVERY):
+        await store.request(
+            "PATCH",
+            "/requests",
+            params={"id": f"eq.{request_id}"},
+            json={"watched_at": store.now()},
+        )
     calls = request["contacts"]
     planned, steps = still_to_come(request)
     ordering = any(plan.is_order for plan in planned)
+    retries = {p["contact_id"] for p in request["planned_calls"] if p["retry_of"]}
     comparison = results.compare(request, calls)
     return LiveRequest(
         item=request["item"],
         suggestion=comparison.suggestion if comparison and len(comparison.offers) > 1 else None,
         calls=[
-            describe(call, calls, step, ordering=ordering)
+            describe(call, calls, step, ordering=ordering, is_retry=call["id"] in retries)
             for call, step in zip(calls, steps, strict=True)
         ],
         planned=planned,
+        is_over=not planned
+        and all(c["status"] == "finished" for c in calls)
+        and any(c["outcome"] in ("ordered", "unclear") for c in calls),
     )
 
 
@@ -131,13 +144,14 @@ async def fetch(request_id: UUID) -> dict:
             "id": f"eq.{request_id}",
             "select": (
                 "item,needed_by,budget,watched_at,contacts(id,business_id,business_name,is_rehearsal,status,outcome,summary,"
-                "created_at,ended_at,"
+                "created_at,ended_at,callback_of,"
                 "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,"
                 "deposit,meets_deadline,open_questions,created_at),"
                 "order:orders(approved_price,confirmation),"
                 "messages(speaker,body,created_at),"
                 "questions(question_id:id,body,options,answer,closed_at)),"
-                "planned_calls(business_name,is_rehearsal,call_at,retry_of,quote_id,closed_at)"
+                "planned_calls(business_name,is_rehearsal,call_at,retry_of,quote_id,closed_at,"
+                "contact_id)"
             ),
             "contacts.order": "created_at,id",
             "contacts.messages.order": "created_at",
@@ -149,13 +163,20 @@ async def fetch(request_id: UUID) -> dict:
     return rows[0]
 
 
-def describe(call: dict, calls: list[dict], next_step: str | None, *, ordering: bool) -> LiveCall:
+def describe(
+    call: dict, calls: list[dict], next_step: str | None, *, ordering: bool, is_retry: bool
+) -> LiveCall:
     live = call["status"] == "active"
     lines = call["messages"]
     order = call["order"] or {}
     waiting = [q for q in call["questions"] if not q["closed_at"] and q["answer"] is None]
+    orderable = not ordering and can_order(call, calls)
     return LiveCall(
         contact_id=call["id"],
+        called_at=call["created_at"],
+        they_called=call["callback_of"] is not None,
+        is_retry=is_retry,
+        is_replaced=call["status"] == "finished" and next_step is None and not orderable,
         business=call["business_name"],
         seconds=(
             max(0, int((datetime.now(UTC) - at(lines[0]["created_at"])).total_seconds()))
@@ -165,7 +186,7 @@ def describe(call: dict, calls: list[dict], next_step: str | None, *, ordering: 
         lines=lines,
         question=waiting[0] if live and waiting else None,
         quote=call["quotes"] and {**call["quotes"], "expires_at": results.expiry(call["quotes"])},
-        can_order=not ordering and can_order(call, calls),
+        can_order=orderable,
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
         next_step=next_step,

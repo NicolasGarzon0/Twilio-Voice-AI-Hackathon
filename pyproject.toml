@@ -1,6 +1,7 @@
 [project]
 name = "offline-commerce"
 version = "0.1.0"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.25.0",

@@ -266,6 +266,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
 
         twiml = (await post(call["Url"])).text
         assert f'value="{contact}"' in twiml and 'url="ws://127.0.0.1:8765/twilio/relay"' in twiml
+        assert 'hints="Vendor,Zelle,' in twiml
         assert 'deepgramSmartFormat="false"' in twiml and 'speechTimeout="1500"' in twiml
 
         async with on_the_phone(contact) as line:
@@ -277,7 +278,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
             assert await listen(line) == "Can you tune a xylophone, and what would it cost?"
             await say(line, "Forty dollars, Friday, cash only.")
             assert await listen(line) == "Thank you so much."
-            assert "6 0 2, 5 5 5, 0 1 9 9" in await listen(line)
+            assert await listen(line) == "You can reach us at 6 0 2, 5 5 5, 0 1 9 9. Goodbye."
             assert await listen(line) == {"type": "end"}
         await post(call["StatusCallback"], CallStatus="completed")
 
@@ -545,10 +546,11 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
             await listen(line)
             await say(line, "Yes, forty dollars.")
             assert "go ahead with the order, for $40 in total" in await listen(line)
-            claude.script = [("Thank you.", ("end_call", {}))]
+            claude.script = [("Thank you, goodbye.", ("end_call", {}))]
             await say(line, "Got it, order 12.")
-            assert await listen(line) == "Thank you."
-            assert "Goodbye" in await listen(line)
+            assert await listen(line) == "Thank you, goodbye."
+            # Already said, so not twice.
+            assert await listen(line) == "You can reach us at 6 0 2, 5 5 5, 0 1 9 9."
             assert await listen(line) == {"type": "end"}
         for fact in ("Total price: $40", "Ready: Friday", "Conditions: Cash only", "+16025550123"):
             assert fact in claude.requests[0]["system"]

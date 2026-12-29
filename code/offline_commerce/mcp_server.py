@@ -39,7 +39,9 @@ offer to order it.
 To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
 directly, so tell them about any deposit. After an order, use follow_up_order when the
-user wants to change it, cancel it or know if it is ready. For something the user asked
+user wants to change it or cancel it. When they ask if it is ready, say what the business
+last told us and when, that this is not live, and offer to call and check, which is
+follow_up_order too. Never answer only from the saved time. For something the user asked
 for before, use list_requests.
 """
 DEMO = """\
@@ -86,7 +88,7 @@ class Business(BaseModel):
     id: UUID
     name: str
     category: str
-    address: str | None
+    address: str | None = Field(description="Left out in the demo, like phones and emails")
     city: str
     distance_miles: float | None = Field(
         description="From the center of the city, when the search named one"
@@ -159,8 +161,8 @@ async def list_cities() -> list[str]:
 @mcp.tool(title=titled("Search businesses"), annotations=READ_ONLY)
 @demo_note(
     "the businesses are real unless is_made_up is true, but they are never called. Calls ring the "
-    "user's own phone. Phone numbers and emails are left out. Do not look them up or suggest "
-    "contacting a business."
+    "user's own phone. Phone numbers, emails and street addresses are left out. Do not look "
+    "them up or suggest contacting a business."
 )
 async def search_businesses(
     terms: Annotated[
@@ -210,7 +212,12 @@ async def search_businesses(
     )
     if settings.is_demo:
         for row in rows:
-            row |= {"name": shown_name(row["name"], True), "phones": [], "emails": []}
+            row |= {
+                "name": shown_name(row["name"], True),
+                "phones": [],
+                "emails": [],
+                "address": None,
+            }
     return SearchResults(
         searched=searched,
         total_matches=rows[0]["total_matches"] if rows else 0,

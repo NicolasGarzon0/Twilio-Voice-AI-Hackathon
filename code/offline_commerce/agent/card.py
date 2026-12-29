@@ -70,6 +70,8 @@ class LiveCall(BaseModel):
     approved_price: float | None = Field(description="Set when this call places an order")
     confirmation: str | None
     order_cancelled: bool
+    ready_now: str | None = Field(description="When a placed order is ready, after later calls")
+    order_changed: bool = Field(description="True when a later call changed this order")
     follow_up: str | None = Field(description="change, cancel or check, on a call about an order")
     next_step: str | None
 
@@ -198,6 +200,8 @@ def describe(
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
         order_cancelled=bool(order.get("cancelled_at")),
+        ready_now=results.ready_now(call, calls) if call["order"] else None,
+        order_changed=bool(call["order"]) and results.is_changed(call, calls),
         follow_up=call["follow_up"] and call["follow_up"]["kind"],
         next_step=next_step,
         **{key: call[key] for key in ("is_rehearsal", "status", "outcome", "summary")},

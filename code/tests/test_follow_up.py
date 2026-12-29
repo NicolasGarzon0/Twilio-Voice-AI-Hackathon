@@ -83,6 +83,7 @@ async def test_an_order_is_changed_then_cancelled(server, connect, shops, twilio
             await follow_up(client, request, "check")
         told = await answer(twilio, claude)
         assert "wants to change: Pick up Saturday at 10" in told
+        assert 'never "he" or "she"' in told
         assert "Confirmation: Order 12, under Dana" in told and "Total price: $40" in told
         assert "Never agree to a fee" in told and "accept_offer" not in told
         tools = {tool["name"] for tool in claude.requests[-2]["tools"]}
@@ -92,6 +93,13 @@ async def test_an_order_is_changed_then_cancelled(server, connect, shops, twilio
         assert placed["outcome"] == "ordered" and placed["next_step"]
         assert changed["outcome"] == "settled"
         assert changed["next_step"] == "The order is changed. Ready: Saturday at 10 AM."
+        # The new time replaces the old one, for Claude and on the card.
+        assert placed["order"]["ready_by"] == "Saturday at 10 AM"
+        assert placed["quote"]["ready_by"] != "Saturday at 10 AM"
+        card = await client.call_tool("watch_request", {"request_id": request["request_id"]})
+        first, second = card.structured_content["calls"][-2:]
+        assert first["order_changed"] and first["ready_now"] == "Saturday at 10 AM"
+        assert not second["order_changed"] and second["ready_now"] is None
 
         with pytest.raises(ToolError, match="already ordered"):
             await ask_another(client, request, shops["Second"])
@@ -118,6 +126,25 @@ async def test_an_order_is_changed_then_cancelled(server, connect, shops, twilio
         calls = card.structured_content["calls"]
         assert calls[1]["order_cancelled"] and calls[-1]["follow_up"] == "cancel"
         assert card.structured_content["is_over"]
+
+
+async def test_a_result_is_read_back_once(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client:
+        request = await ordered(client, twilio, claude, shops["Vendor"])
+        await follow_up(client, request, "change", "Pick up Saturday at 10")
+        async with on_the_phone(contact_of(twilio.sent("Calls")[-1])) as line:
+            await say(line, "Hello, Vendor.")
+            await listen(line)
+            for reply, was_read_back in [
+                ("Can you make it Saturday at 10, and does that cost extra?", False),
+                ("So it is Saturday at 10, at no extra cost. Do I have that right?", False),
+                ("Great.", True),
+            ]:
+                claude.script = [reply]
+                await say(line, "Yes, we can.")
+                await listen(line)
+                told = "already read the result back" in claude.requests[-1]["system"]
+                assert told == was_read_back
 
 
 @pytest.mark.parametrize("has_order", [True, False])

@@ -1,0 +1,338 @@
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--white);
+  font: 400 1.125rem/1.5 "Gabarito", sans-serif;
+}
+
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 800;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: clamp(2.5rem, 5.2vw, 4.75rem);
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+}
+
+h2 {
+  font-size: clamp(2rem, 3.6vw, 3.25rem);
+  line-height: 1.02;
+  letter-spacing: -0.015em;
+}
+
+h3 {
+  font-size: 1.5rem;
+  line-height: 1.15;
+}
+
+#deleted {
+  padding: 0.75rem 1.5rem;
+  color: var(--white);
+  background: var(--ink);
+  text-align: center;
+}
+
+header,
+main > section,
+.preview,
+footer {
+  padding-inline: max(1.5rem, calc((100% - 76rem) / 2));
+}
+
+header {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 3rem;
+  padding-top: 1.5rem;
+  background: var(--sprout);
+}
+
+nav {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.signin {
+  padding: 0.75rem 0;
+  color: var(--ink);
+}
+
+.pitch {
+  align-self: center;
+  padding: 3rem 0 5rem;
+}
+
+.pitch p {
+  max-width: 32rem;
+  margin-top: 1.5rem;
+  font-size: 1.25rem;
+}
+
+.pitch a:not(.button) {
+  color: var(--ink);
+}
+
+.street {
+  align-self: end;
+  display: block;
+  margin-top: 3rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.75rem;
+}
+
+.button {
+  display: inline-block;
+  padding: 0.9rem 1.75rem;
+  font-size: 1.1875rem;
+  font-weight: 700;
+  color: var(--white);
+  background: var(--leaf);
+  border-radius: 999px;
+  text-decoration: none;
+}
+
+.button:hover {
+  background: var(--ink);
+}
+
+.preview {
+  padding-block: 1.25rem;
+  color: var(--white);
+  background: var(--ink);
+}
+
+main > section {
+  padding-block: clamp(4rem, 9vw, 7.5rem);
+}
+
+/* The order matters here, so the steps are numbered and read down the page. */
+.steps {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 3rem;
+}
+
+.steps h2 {
+  align-self: start;
+  position: sticky;
+  top: 3rem;
+}
+
+.steps ol {
+  display: grid;
+  gap: 3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.steps li {
+  display: grid;
+  grid-template-columns: 3.5rem 1fr;
+  counter-increment: step;
+}
+
+.steps li::before {
+  content: counter(step);
+  grid-row: span 3;
+  font-size: 2.75rem;
+  font-weight: 800;
+  line-height: 0.8;
+  color: var(--leaf);
+}
+
+.steps li > * {
+  grid-column: 2;
+}
+
+.steps h3 + p {
+  margin-top: 0.4rem;
+  max-width: 34rem;
+  color: var(--soft);
+}
+
+.you {
+  justify-self: start;
+  margin-top: 1rem;
+  padding: 0.75rem 1.25rem;
+  font-weight: 600;
+  background: var(--mint);
+  border-radius: 1.25rem 1.25rem 1.25rem 0.25rem;
+}
+
+.call {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 3rem;
+  background: var(--sprout);
+}
+
+.shopfront {
+  display: flex;
+}
+
+/* Stands on the bottom edge of the green. */
+.shopkeeper {
+  position: sticky;
+  bottom: 0;
+  align-self: end;
+  width: min(100%, 24rem);
+  margin-bottom: calc(-1 * clamp(4rem, 9vw, 7.5rem));
+}
+
+.shopkeeper .bakery path:nth-last-of-type(-n + 2) {
+  transform-origin: 95px 322px;
+}
+
+.shopkeeper.talking .bakery > path:nth-last-of-type(-n + 2) {
+  animation: talk 0.28s ease-in-out infinite alternate;
+}
+
+@keyframes talk {
+  from {
+    transform: scaleY(0.35);
+  }
+}
+
+.call h2 + p {
+  margin-top: 0.75rem;
+}
+
+.talk {
+  display: grid;
+  gap: 0.75rem;
+  margin: 2rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.talk li {
+  justify-self: end;
+  max-width: min(32rem, 90%);
+  padding: 0.75rem 1.25rem;
+  color: var(--white);
+  background: var(--leaf);
+  border-radius: 1.25rem 1.25rem 0.25rem 1.25rem;
+}
+
+.talk .shop-says {
+  justify-self: start;
+  color: var(--ink);
+  background: var(--white);
+  border-radius: 1.25rem 1.25rem 1.25rem 0.25rem;
+}
+
+.talk span {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+/* Keeps its place while the call plays, so the page does not jump. */
+.talk .unsaid {
+  visibility: hidden;
+}
+
+.promises dl {
+  margin: 2.5rem 0 0;
+}
+
+.promises dl > div {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 0.25rem 3rem;
+  padding: 1.25rem 0;
+  border-top: 2px solid var(--mint);
+}
+
+.promises dt {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.promises dd {
+  max-width: 36rem;
+  margin: 0;
+}
+
+.start {
+  background: var(--mint);
+}
+
+.start p {
+  max-width: 34rem;
+  margin-top: 1rem;
+}
+
+.start .actions {
+  margin-top: 1.75rem;
+}
+
+footer {
+  display: flex;
+  gap: 1.75rem;
+  padding-block: 2rem;
+}
+
+@media (max-width: 56rem) {
+  header,
+  .steps,
+  .call,
+  .promises dl > div {
+    grid-template-columns: 1fr;
+  }
+
+  .pitch {
+    padding: 2.5rem 0 0;
+  }
+
+  .street {
+    margin-top: 2rem;
+  }
+
+  .steps h2 {
+    position: static;
+  }
+
+  .shopfront {
+    order: 2;
+  }
+
+  .shopkeeper {
+    position: static;
+    width: 11rem;
+    margin-inline: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .shopkeeper.talking .bakery > path {
+    animation: none !important;
+  }
+}

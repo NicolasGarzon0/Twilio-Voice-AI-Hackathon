@@ -1,30 +1,3 @@
-@font-face {
-  font-family: "Gabarito";
-  src: url("/static/vendor/gabarito.woff2") format("woff2");
-  font-weight: 400 900;
-  font-display: swap;
-}
-
-:root {
-  color-scheme: light;
-  --white: #ffffff;
-  --mint: #d5f7d0;
-  --sprout: #45cf5f;
-  --leaf: #0b6b34;
-  --ink: #06351d;
-  --soft: #4a6b58;
-  --line: #7c9a88;
-  --alarm: #b3261e;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-[hidden] {
-  display: none !important;
-}
-
 body {
   margin: 0;
   min-height: 100vh;
@@ -51,14 +24,6 @@ header p {
   margin: 0;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 1.5rem;
-  font-weight: 800;
-}
-
 header .pitch {
   max-width: 12em;
   margin-top: clamp(1.5rem, 6vh, 4rem);
@@ -74,90 +39,6 @@ header .detail {
   margin-top: 1.25rem;
   font-size: 1.1875rem;
   text-wrap: balance;
-}
-
-/* Shops with faces. account.js moves their eyes and closes their shutters. */
-.street {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  max-width: 44rem;
-  margin: 1.5rem auto 0;
-  overflow: visible;
-}
-
-.white {
-  fill: var(--white);
-}
-
-.mint {
-  fill: var(--mint);
-}
-
-.leaf {
-  fill: var(--leaf);
-}
-
-.ink,
-.pupil {
-  fill: var(--ink);
-}
-
-.ink-line,
-.rim,
-.slats,
-.grin {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 5;
-  stroke-linecap: round;
-}
-
-.slats {
-  stroke-width: 2.5;
-}
-
-.shutter {
-  fill: var(--sprout);
-}
-
-.pupil {
-  transition: transform 0.18s ease-out;
-}
-
-.blind {
-  transform: translateY(-44px);
-  transition: transform 0.28s ease-in-out;
-}
-
-.street.shy .blind {
-  transform: none;
-}
-
-.street.shy.peek .barber .blind {
-  transform: translateY(-20px);
-}
-
-.street.cheer .shop {
-  animation: hop 0.45s ease-out 2;
-}
-
-.street.cheer .barber {
-  animation-delay: 0.08s;
-}
-
-.street.cheer .garage {
-  animation-delay: 0.16s;
-}
-
-.street.cheer .florist {
-  animation-delay: 0.24s;
-}
-
-@keyframes hop {
-  40% {
-    transform: translateY(-24px);
-  }
 }
 
 main {
@@ -197,11 +78,6 @@ section ol {
 section li::marker {
   font-weight: 700;
   color: var(--leaf);
-}
-
-a {
-  color: var(--leaf);
-  font-weight: 600;
 }
 
 fieldset {
@@ -285,28 +161,6 @@ input[aria-invalid="true"] {
   padding-right: 5.5rem;
 }
 
-button {
-  min-height: 3.5rem;
-  padding: 0 1.5rem;
-  font: inherit;
-  font-size: 1.1875rem;
-  font-weight: 700;
-  color: var(--white);
-  background: var(--leaf);
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-button:hover {
-  background: var(--ink);
-}
-
-button:disabled {
-  opacity: 0.6;
-  cursor: progress;
-}
-
 button.quiet,
 button.reveal {
   min-height: 2.75rem;
@@ -341,17 +195,37 @@ button.reveal {
   text-underline-offset: 0.2em;
 }
 
-:focus-visible {
-  outline: 3px solid var(--ink);
-  outline-offset: 2px;
-}
-
 .problem {
   margin: 0 0 1.25rem;
   padding: 0.75rem 1rem;
   color: var(--alarm);
   background: #fdeceb;
   border-radius: 14px;
+}
+
+form > p {
+  margin: 0;
+}
+
+button.danger {
+  background: var(--alarm);
+}
+
+button.danger:hover {
+  background: var(--ink);
+}
+
+.fine {
+  font-size: 0.9375rem;
+  color: var(--soft);
+  text-align: center;
+}
+
+.fine button.quiet {
+  min-height: 0;
+  padding: 0 0.5rem;
+  font-size: inherit;
+  text-decoration: underline;
 }
 
 .destination {
@@ -425,16 +299,5 @@ button.reveal {
 
   h1 {
     font-size: 2rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pupil,
-  .blind {
-    transition: none;
-  }
-
-  .street.cheer .shop {
-    animation: none;
   }
 }

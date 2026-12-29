@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import anthropic
 
@@ -19,6 +20,7 @@ from offline_commerce.agent.brief import (
     RULES,
     Brief,
     dollars,
+    spoken_date,
 )
 from offline_commerce.agent.store import Line
 
@@ -35,6 +37,9 @@ MAX_REPEATS = 2
 SYSTEM = """\
 You are an AI assistant from {brand}, on a live phone call with {business}. You are calling
 for a customer named {caller_name}. What you write is spoken aloud.
+
+Today is {today}. Use it to work out dates such as "tomorrow" or "next Friday", and say the
+date as well as the day when you repeat one back.
 
 <request>
 {request}
@@ -61,8 +66,7 @@ How to speak:
 - Do not repeat an answer back as you go, or thank them for each one.
 - Your introduction, that you are an AI assistant calling for {caller_name}, is spoken for
   you before your first words. If someone new picks up, introduce yourself again.
-- Never round an amount: half of $65 is $32.50. Give dates as they are written above, without
-  adding "this" or "next".
+- Never round an amount: half of $65 is $32.50. Never add "this" or "next" to a day.
 - To finish, thank them and call end_call in the same turn. Never say goodbye yourself, because
   our phone number and a goodbye are said for you right after.
 
@@ -257,6 +261,7 @@ class CallAgent:
         self.tools = [*TOOLS, ACCEPT_OFFER] if self.order else TOOLS
         self.system = SYSTEM.format(
             brand=BRAND,
+            today=spoken_date(datetime.now(UTC)),
             business=brief.business,
             caller_name=brief.caller_name,
             request=brief.request,

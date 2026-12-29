@@ -23,7 +23,7 @@ turned on too.
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
-| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `place_order`, `cancel_request` |
+| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `list_requests`, `place_order`, `cancel_request` |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
 Supabase Auth is the OAuth server. Claude registers itself, Supabase sends the
@@ -62,8 +62,10 @@ The agent never pays or gives payment details. The person pays the business dire
 
 - Real businesses are called only on numbers Twilio identifies as landlines, because US
   robocall rules (47 CFR 64.1200) cover AI voices and need prior consent for mobiles.
-- 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most.
+- 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most. A call that
+  places an order does not count against the twice.
 - 10 calls per person and 20 overall in 24 hours, which caps a day near $7.
+- A quote can be ordered for 7 days.
 - Pressing 1 when calling back, or asking during a call, blocks a number for good.
 
 ## Deleting an account
@@ -151,6 +153,9 @@ They cover names, categories and contact details, not products or prices.
 Overture includes closed and repeated businesses, so the loader keeps only listings
 marked open, with a phone number, a confidence of 0.75 or more and no sign of being
 a repeat or years out of date. The rest are deleted on each load.
+
+Overture names the brand of only some branches, so `mark_chains` marks the rest. A name
+with six or more listings in the metro counts as a chain. Search leaves chains out by default.
 
 The website check then opens each listing's own site. A listing is verified when the
 site shows its name with its phone or address, and counts as verified for 90 days.

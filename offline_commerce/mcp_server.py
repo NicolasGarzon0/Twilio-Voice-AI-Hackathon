@@ -31,6 +31,7 @@ To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
 directly, so tell them about any deposit. When is_rehearsal is true the call
 went to a test phone, so say the quote or order is not with the real business.
+For something the user asked for before, use list_requests.
 """
 NOT_CONTACTING = """\
 This server cannot contact a business yet. Offer the user the phone number
@@ -137,7 +138,8 @@ async def search_businesses(
             max_length=6,
             description=(
                 "Kinds of business that could sell this, most likely first. Use short category "
-                "words, not the user's sentence. For a birthday cake: bakery, cake, dessert shop."
+                "words, not the user's sentence, and be specific. For a birthday cake: bakery, "
+                "cake, dessert shop. For a torn couch: furniture repair, furniture upholstery."
             ),
         ),
     ],
@@ -152,11 +154,14 @@ async def search_businesses(
         Field(description="Only return businesses reachable this way"),
     ] = None,
     include_chains: Annotated[
-        bool, Field(description="Include national chains, which are left out by default")
+        bool, Field(description="Include chains and big franchises, which are left out by default")
     ] = False,
     limit: Annotated[int, Field(ge=1, le=25)] = 8,
 ) -> SearchResults:
-    """Find local businesses that likely sell what the user needs, with contact details."""
+    """Find local businesses that likely sell what the user needs, with contact details.
+
+    A name appears once, with its best matching branch. Search a city for a closer one.
+    """
     near = await find_city(city) if city else None
     searched = near["name"] if near else (await fetch_profile())["metros"]["name"]
     rows = await database.request(

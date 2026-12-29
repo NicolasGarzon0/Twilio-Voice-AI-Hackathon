@@ -24,6 +24,7 @@ turned on too.
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
 | Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `list_requests`, `place_order`, `cancel_request` |
+| Live call card | `offline_commerce/agent/card.py`, `card.html` | Shows calls inside Claude as they happen |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
 Supabase Auth is the OAuth server. Claude registers itself, Supabase sends the
@@ -46,9 +47,25 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
    quote. `get_request` returns it.
 
 `request_quotes` refuses to call until the details, date and budget are given or the person said
-any answer is fine, because the agent cannot ask them during a call. `results.py` compares the
+any answer is fine, because nobody may be there to answer during the call. `results.py` compares the
 offers in plain code: ready in time first, then the lowest price. It also gives every ending a
 next step.
+
+### The live call card
+
+`request_quotes` and `place_order` open a card in Claude, built as an
+[MCP App](https://claude.com/docs/connectors/building/mcp-apps/getting-started.md). The page is
+one file with no dependencies, and it can reach nothing but our own tools. Four of those are
+hidden from Claude, so only the person can press them:
+
+- `watch_request` returns the state and the transcript. The card calls it every two seconds.
+- `hang_up_call` ends one call. The review still reads what was said.
+- `answer_question` replies to the agent during a call. The agent gets the `ask_customer` tool only
+  while the card is open, at most twice per call, and waits 40 seconds before it moves on. It is not
+  offered on an order call, whose terms are already approved.
+- `approve_order` places the order at the quoted price, with the same checks as `place_order`.
+
+Apps that cannot show cards, such as Claude Code, use `get_request` as before.
 
 ## How an order works
 

@@ -5,9 +5,11 @@ bypasses row level security. Anything a person asks for goes through
 `offline_commerce.database` instead.
 """
 
+import asyncio
+import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -107,4 +109,52 @@ async def remember_number(number: str, **facts: Any) -> None:
         params={"on_conflict": "number"},
         prefer="resolution=merge-duplicates",
         json={"number": number, **facts},
+    )
+
+
+# The card says it is open every five seconds or so.
+WATCHING_SECONDS = 15
+
+
+async def is_watched(request_id: str) -> bool:
+    """Whether the person has the live call card open right now."""
+    since = (datetime.now(UTC) - timedelta(seconds=WATCHING_SECONDS)).isoformat()
+    return bool(
+        await request(
+            "GET",
+            "/requests",
+            params={"id": f"eq.{request_id}", "watched_at": f"gt.{since}", "select": "id"},
+        )
+    )
+
+
+async def ask_customer(
+    contact_id: str, body: str, options: list[str], seconds: float
+) -> str | None:
+    """Show a question on the card. Returns the answer, or None if none came in time."""
+    [question] = await request(
+        "POST", "/questions", json={"contact_id": contact_id, "body": body, "options": options}
+    )
+    this = {"id": f"eq.{question['id']}"}
+    deadline = time.monotonic() + seconds
+    try:
+        while question["answer"] is None and time.monotonic() < deadline:
+            await asyncio.sleep(1)
+            [question] = await request("GET", "/questions", params=this)
+    finally:
+        # Also when the call ends. The row comes back, so an answer that landed at the last
+        # moment still counts.
+        [question] = await request("PATCH", "/questions", params=this, json={"closed_at": now()})
+    return question["answer"]
+
+
+async def answer_question(question_id: str, answer: str) -> bool:
+    """Save the person's answer, unless there is one or the agent stopped waiting."""
+    return bool(
+        await request(
+            "PATCH",
+            "/questions",
+            params={"id": f"eq.{question_id}", "answer": "is.null", "closed_at": "is.null"},
+            json={"answer": answer},
+        )
     )

@@ -21,6 +21,7 @@ from offline_commerce.agent.brief import BRAND, Brief
 from offline_commerce.agent.conversation import (
     AcceptOffer,
     Action,
+    AskCustomer,
     CallAgent,
     HangUp,
     PressKeys,
@@ -38,6 +39,14 @@ FIRST_WORDS = 4
 PATIENCE = 10
 MENU_PATIENCE = 20
 HOLD_PATIENCE = 90
+# How long the business waits while the customer answers on the live call card.
+ANSWER_SECONDS = 40
+ANSWER_PATIENCE = 18
+# A gap this long means the business is not in the middle of a sentence.
+PAUSE = 1
+LONGEST_PAUSE_WAIT = 8
+# How often to check whether the customer has that card open.
+WATCH_SECONDS = 8
 # Twilio does not say when it finished speaking, so this estimates it.
 CHARACTERS_PER_SECOND = 14
 
@@ -173,6 +182,7 @@ class Call:
     def __init__(self, websocket: WebSocket, contact: dict, so_far: list[Line]) -> None:
         self.websocket = websocket
         self.contact_id = contact["id"]
+        self.request_id = contact["request_id"]
         self.unsaved: asyncio.Queue[Line | None] = asyncio.Queue()
         self.agent = CallAgent(
             Brief.of(contact),
@@ -183,6 +193,7 @@ class Call:
             so_far=so_far,
         )
         self.turn: asyncio.Task | None = None
+        self.question: asyncio.Task | None = None
         self.mid_speech = False
         self.ending = False
         self.checked_in = False
@@ -192,6 +203,7 @@ class Call:
     async def run(self) -> None:
         writer = asyncio.create_task(self.save_lines())
         silence = asyncio.create_task(self.watch_silence())
+        customer = asyncio.create_task(self.watch_customer())
         try:
             async for message in self.websocket.iter_text():
                 await self.handle(json.loads(message))
@@ -199,6 +211,10 @@ class Call:
             pass  # They hung up. The transcript below still matters.
         finally:
             silence.cancel()
+            customer.cancel()
+            if self.question:
+                self.question.cancel()
+                await asyncio.wait({self.question})
             await self.stop_turn(hung_up=True)
             self.unsaved.put_nowait(None)
             await writer
@@ -244,7 +260,7 @@ class Call:
         match action:
             case Say(text, last, interruptible):
                 self.mid_speech = not last
-                self.patience = PATIENCE
+                self.patience = ANSWER_PATIENCE if self.agent.asking else PATIENCE
                 started = max(self.speaking_until, time.monotonic())
                 self.speaking_until = started + len(text) / CHARACTERS_PER_SECOND
                 await self.websocket.send_json(
@@ -256,6 +272,8 @@ class Call:
                 await self.websocket.send_json({"type": "sendDigits", "digits": digits})
             case Wait():
                 self.patience = HOLD_PATIENCE
+            case AskCustomer(question, options):
+                self.question = asyncio.create_task(self.ask_customer(question, options))
             case AcceptOffer():
                 # Saved before it is said, so a dropped call never hides a possible order.
                 await store.update_order(self.contact_id, accepted_at=now())
@@ -272,14 +290,53 @@ class Call:
             quiet_since = max(self.last_heard, self.speaking_until)
             left = quiet_since + self.patience - time.monotonic()
             if left > 0:
-                await asyncio.sleep(left)
+                # Briefly, as the patience can change meanwhile.
+                await asyncio.sleep(min(left, 1))
             elif not self.agent.introduced:
                 self.start_turn(self.agent.introduce())
+            elif self.agent.asking and self.checked_in:
+                await asyncio.sleep(1)  # The answer, or giving up on it, comes next.
             elif not self.checked_in:
                 self.checked_in = True
                 self.start_turn(self.agent.check_in())
             else:
                 self.start_turn(self.agent.finish())
+
+    async def watch_customer(self) -> None:
+        """Keep track of whether the customer could answer a question."""
+        while not self.ending:
+            try:
+                self.agent.customer_is_watching = await store.is_watched(self.request_id)
+            except httpx.HTTPError:
+                self.agent.customer_is_watching = False
+            await asyncio.sleep(WATCH_SECONDS)
+
+    async def ask_customer(self, question: str, options: list[str]) -> None:
+        answer = None
+        try:
+            answer = await store.ask_customer(self.contact_id, question, options, ANSWER_SECONDS)
+        except Exception:
+            log.exception("Could not ask the customer of contact %s", self.contact_id)
+        await self.wait_for_a_pause()
+        if self.ending:
+            return
+        self.checked_in = False
+        self.agent.learn(answer)
+        self.start_turn(self.agent.respond())
+
+    async def wait_for_a_pause(self) -> None:
+        """Return once nobody is talking. A noisy line is not waited for forever."""
+        give_up = time.monotonic() + LONGEST_PAUSE_WAIT
+        while True:
+            now = time.monotonic()
+            if self.turn and not self.turn.done():
+                await asyncio.wait({self.turn})
+            elif now < self.speaking_until:
+                await asyncio.sleep(self.speaking_until - now)
+            elif now < min(self.last_heard + PAUSE, give_up):
+                await asyncio.sleep(0.1)
+            else:
+                return
 
     async def save_lines(self) -> None:
         while line := await self.unsaved.get():

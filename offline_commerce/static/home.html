@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Tell Claude what you need. Ringaround's AI agent phones the local shops you pick, brings back quotes, and orders the one you approve." />
+    <title>Ringaround | An AI agent that calls local shops for you</title>
+    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/base.css" />
+    <link rel="stylesheet" href="/static/home.css" />
+    <script src="/static/home.js" type="module"></script>
+  </head>
+  <body>
+    <p id="deleted" role="status" hidden>Your account was deleted.</p>
+    <header>
+      <nav>
+        <p class="brand"><a href="/"><img src="/static/icon.svg" alt="" width="40" height="40" />Ringaround</a></p>
+        <a class="signin" href="/account#signin">Sign in</a>
+      </nav>
+      <div class="pitch">
+        <h1>Some shops only pick up the phone. We call them for you.</h1>
+        <p>Tell Claude you need a cake, a haircut, a tire or a bouquet. Our AI agent phones the shops you pick, brings back quotes, and orders the one you approve.</p>
+        <p class="actions"><a class="button" href="/account">Create your account</a> <a href="#call">See an example call</a></p>
+      </div>
+      {{street}}
+    </header>
+
+    {{preview}}
+
+    <main>
+      <section class="steps">
+        <h2>From a chat to a finished order</h2>
+        <ol>
+          <li>
+            <h3>Ask Claude</h3>
+            <p>Add Ringaround to Claude once. Then ask the way you would ask a friend.</p>
+            <p class="you">I need a dozen vanilla cupcakes by Friday at noon.</p>
+          </li>
+          <li>
+            <h3>Pick the shops</h3>
+            <p>Claude shows local businesses that likely sell it. You choose which ones get a call.</p>
+            <p class="you">Call the first two.</p>
+          </li>
+          <li>
+            <h3>Our agent calls</h3>
+            <p>It asks for the price, the pickup time and any deposit. Ask Claude how it went, or for the full transcript.</p>
+            <p class="you">What did they say?</p>
+          </li>
+          <li>
+            <h3>Approve one quote</h3>
+            <p>The agent calls back and orders on those exact terms. You pay the shop yourself.</p>
+            <p class="you">Yes, order the $48 ones.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="call" id="call">
+        <div class="shopfront">
+          <svg class="shopkeeper" viewBox="0 40 190 370" aria-hidden="true">
+            {{bakery}}
+          </svg>
+        </div>
+        <div>
+          <h2>What the bakery hears</h2>
+          <p>An example, with a made up bakery and customer.</p>
+          <ol class="talk">
+            <li class="shop-says"><span>Bakery</span> Sunny Side Bakery, good morning.</li>
+            <li><span>Ringaround</span> Hi, this is Ringaround, an AI assistant calling for Dana. This call is being transcribed. Is this Sunny Side Bakery?</li>
+            <li class="shop-says"><span>Bakery</span> It is. What can I do for you?</li>
+            <li><span>Ringaround</span> Dana would like a dozen vanilla cupcakes for Friday at noon. Can you make those, and what would they cost?</li>
+            <li class="shop-says"><span>Bakery</span> Sure. That's $48, and they'd be ready at 11.</li>
+            <li><span>Ringaround</span> Is there a deposit?</li>
+            <li class="shop-says"><span>Bakery</span> No, just pay when you pick up.</li>
+            <li><span>Ringaround</span> So that's $48, ready Friday at 11, and Dana pays at pickup. Do I have that right?</li>
+            <li class="shop-says"><span>Bakery</span> You got it.</li>
+          </ol>
+          <button type="button" id="play" hidden>Play it line by line</button>
+        </div>
+      </section>
+
+      <section class="promises">
+        <h2>What it will not do</h2>
+        <dl>
+          <div><dt>Pretend to be a person</dt><dd>Every conversation opens by saying it is an AI and that the call is transcribed.</dd></div>
+          <div><dt>Order without your yes</dt><dd>If the price goes up or the terms change, it stops and brings you the new ones.</dd></div>
+          <div><dt>Pay for anything</dt><dd>It never has your card. You settle with the shop.</dd></div>
+          <div><dt>Share more than it needs</dt><dd>Shops hear your first name and your request. They get your number only if you agree.</dd></div>
+          <div><dt>Bother a shop</dt><dd>It calls real shops from 8 AM to 8 PM, twice a day at most, and never again if they ask it to stop.</dd></div>
+        </dl>
+      </section>
+
+      <section class="start">
+        <h2>Let it make the call</h2>
+        <p>You need Claude and an account here. We cover one metro area so far, which you see when you sign up.</p>
+        <p class="actions"><a class="button" href="/account">Create your account</a></p>
+      </section>
+    </main>
+    <footer><a href="/privacy">Privacy policy</a> <a href="/account#signin">Sign in</a></footer>
+  </body>
+</html>

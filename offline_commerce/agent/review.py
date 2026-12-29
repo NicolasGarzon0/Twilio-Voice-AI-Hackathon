@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import Literal
 
 import anthropic
 from pydantic import BaseModel, Field, ValidationError
 
 from offline_commerce.agent import claude, store
-from offline_commerce.agent.brief import Brief
+from offline_commerce.agent.brief import Brief, spoken_date
 from offline_commerce.agent.store import Line, now
 
 log = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ log = logging.getLogger(__name__)
 TRANSCRIPT_WAIT_SECONDS = 5
 
 PROMPT = """\
-An AI assistant called {business} to get a quote for a customer.
+An AI assistant called {business} on {date} to get a quote for a customer.
 
 <request>
 {request}
@@ -50,13 +51,19 @@ class Review(BaseModel):
     summary: str = Field(description="One or two sentences for the customer")
     price: float | None = Field(description="Total in US dollars. Null for a range")
     price_details: str | None = Field(description="Ranges, fees, or what the price includes")
-    ready_by: str | None = Field(description="When it would be ready, in their terms")
+    ready_by: str | None = Field(
+        description=(
+            "When it would be ready. Turn words such as tomorrow into a day and date, and keep "
+            "the time they gave"
+        )
+    )
     conditions: str | None = Field(description="Deposits, minimums, pickup only and so on")
     do_not_contact: bool = Field(description="They asked not to be contacted again")
 
 
 ORDER_PROMPT = """\
-An AI assistant called {business} to order something for a customer who had approved a quote.
+An AI assistant called {business} on {date} to order something for a customer who had approved a
+quote.
 
 <request>
 {request}
@@ -162,6 +169,7 @@ async def read(contact: dict, lines: list[Line]) -> Review | None:
     brief = Brief.of(contact)
     prompt = (ORDER_PROMPT if brief.order else PROMPT).format(
         business=brief.business,
+        date=spoken_date(datetime.fromisoformat(contact["created_at"])),
         request=brief.request,
         terms=brief.order and brief.order.terms,
         transcript="\n".join(f"{line.speaker}: {line.body}" for line in lines),

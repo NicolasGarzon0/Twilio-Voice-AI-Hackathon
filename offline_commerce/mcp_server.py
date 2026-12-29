@@ -31,6 +31,7 @@ To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
 directly, so tell them about any deposit. When is_rehearsal is true the call
 went to a test phone, so say the quote or order is not with the real business.
+For something the user asked for before, use list_requests.
 """
 NOT_CONTACTING = """\
 This server cannot contact a business yet. Offer the user the phone number

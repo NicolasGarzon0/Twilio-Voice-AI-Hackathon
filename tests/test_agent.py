@@ -21,6 +21,7 @@ from twilio.http.response import Response
 from twilio.request_validator import RequestValidator
 
 from offline_commerce.agent import phone, tools, voice
+from offline_commerce.agent.brief import spoken_date
 from offline_commerce.config import settings
 
 VENDOR, SECOND, LISTING, TEST_PHONE = (f"+1602555010{n}" for n in range(5, 9))
@@ -295,6 +296,9 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
 
     spoken = claude.requests[0]
     assert "Needed by: Friday" in spoken["system"]
+    today = spoken_date(datetime.now(UTC))
+    assert f"Today is {today}." in spoken["system"]
+    assert f"called Vendor on {today}" in json.dumps(claude.requests[-1]["messages"])
     assert spoken["messages"][0]["role"] == "user"
 
 
@@ -619,6 +623,54 @@ async def test_a_call_dropped_after_accepting_is_unclear(server, connect, shops,
         assert (await results(client, request))["contacts"][-1]["outcome"] == "unclear"
         with pytest.raises(ToolError, match="may already have placed"):
             await order(client, contact)
+
+
+async def test_an_order_is_allowed_after_two_calls_in_a_day(
+    server, connect, shops, twilio, claude, midday, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    async with mcp(server, connect()) as client:
+        await quoted(client, twilio, claude, shops["Listing"])
+        _, [contact] = await quoted(client, twilio, claude, shops["Listing"])
+        refused = await ask(client, shops["Listing"])
+        assert "twice in 24 hours" in refused["not_contacted"][0]["reason"]
+        assert (await order(client, contact))["business"] == "Listing"
+        assert twilio.sent("Calls")[-1]["To"] == LISTING
+
+
+async def test_old_quotes_expire(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        _, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        quote = contact["quote"]
+        left = datetime.fromisoformat(quote["expires_at"]) - datetime.now(UTC)
+        assert left.days == 6
+        db.execute(
+            "update quotes set created_at = now() - interval '8 days' where contact_id = %s",
+            [quote["quote_id"]],
+        )
+        with pytest.raises(ToolError, match="more than 7 days old"):
+            await order(client, contact)
+
+
+async def test_past_requests_can_be_found(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client, mcp(server, connect()) as stranger:
+        first, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        await order(client, contact)
+        second = await ask(client, shops["Second"], needed_by="Friday")
+        # Nobody told us how these calls ended.
+        db.execute("update contacts set created_at = now() - interval '7 minutes'")
+
+        listed = await client.call_tool("list_requests")
+        latest, oldest = listed.structured_content["result"]
+        assert latest["request_id"] == second["request_id"]
+        assert latest["needed_by"] == "Friday"
+        assert latest["contacts"][0]["outcome"] == "failed"
+        assert oldest["request_id"] == first["request_id"]
+        assert [(c["price"], c["was_order"]) for c in oldest["contacts"]] == [
+            (40, False), (None, True)
+        ]  # fmt: skip
+        listed = await stranger.call_tool("list_requests")
+        assert listed.structured_content["result"] == []
 
 
 async def test_what_cannot_be_ordered(server, connect, shops, twilio, claude, db):

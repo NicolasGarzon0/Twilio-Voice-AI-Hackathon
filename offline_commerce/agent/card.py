@@ -28,6 +28,7 @@ from offline_commerce.agent.tools import (
     place_order,
     still_to_come,
     tools,
+    with_shown_names,
 )
 
 log = logging.getLogger(__name__)
@@ -162,7 +163,7 @@ async def fetch(request_id: UUID) -> dict:
     )
     if not rows:
         raise ToolError("No such request.")
-    return rows[0]
+    return with_shown_names(rows[0])
 
 
 def describe(

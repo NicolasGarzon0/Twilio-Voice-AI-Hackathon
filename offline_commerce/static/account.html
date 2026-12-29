@@ -33,7 +33,7 @@
         <div class="field">
           <label for="signup-phone">Mobile number</label>
           <input id="signup-phone" name="phone" type="tel" autocomplete="tel" placeholder="(602) 555-0100" aria-describedby="signup-phone-note" required />
-          <p class="note" id="signup-phone-note" data-hint=""></p>
+          <p class="note" id="signup-phone-note" data-hint="{{phone_hint}}">{{phone_hint}}</p>
         </div>
         <div class="field">
           <label for="signup-metro">Your city</label>
@@ -69,38 +69,7 @@
           <p class="note" id="signin-password-note" data-hint=""></p>
         </div>
         <button type="submit">Sign in</button>
-        <p class="switch"><button type="button" class="quiet" id="to-forgot" data-show="forgot">Forgot your password?</button></p>
         <p class="switch">New here? <button type="button" class="quiet" id="to-signup">Create an account</button></p>
-      </form>
-
-      <form id="forgot" novalidate hidden>
-        <h1>Reset your password</h1>
-        <p>We'll email you a link to choose a new one.</p>
-        <div class="field">
-          <label for="forgot-email">Email</label>
-          <input id="forgot-email" name="email" type="email" autocomplete="email" aria-describedby="forgot-email-note" required />
-          <p class="note" id="forgot-email-note" data-hint=""></p>
-        </div>
-        <button type="submit">Send link</button>
-        <button type="button" class="quiet" data-show="signin">Back to sign in</button>
-      </form>
-
-      <section id="sent" hidden>
-        <h1>Check your email</h1>
-        <p>If <strong id="sent-to"></strong> has an account, a link is on its way. It works once, for one hour.</p>
-        <p>Nothing after a few minutes? Look in your spam folder.</p>
-        <button type="button" class="quiet" data-show="forgot">Send it again</button>
-      </section>
-
-      <form id="reset" novalidate hidden>
-        <h1>Choose a new password</h1>
-        <p>This signs you out everywhere else, so Claude may ask you to connect again.</p>
-        <div class="field">
-          <label for="reset-password">New password</label>
-          <div class="password"><input id="reset-password" name="password" type="password" autocomplete="new-password" minlength="8" aria-describedby="reset-password-note" required /><button type="button" class="reveal" aria-label="Show password">Show</button></div>
-          <p class="note" id="reset-password-note" data-hint="At least 8 characters">At least 8 characters</p>
-        </div>
-        <button type="submit">Save password</button>
       </form>
 
       <section id="consent" hidden>
@@ -118,14 +87,15 @@
 
       <section id="account" hidden>
         <h1>You're signed up</h1>
-        <p>One thing left: add Ringaround to Claude.</p>
+        <p>One thing left: add {{server_name}} to Claude.</p>
         <ol>
           <li>Copy this address.
             <div class="address"><code id="mcp-url"></code><button type="button" id="copy">Copy</button></div>
           </li>
-          <li>Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">Claude's connector settings</a>, add a custom connector and paste it in.</li>
+          <li>Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">Claude's connector settings</a>, add a custom connector named <strong>{{server_name}}</strong> and paste it in.</li>
           <li>Choose Connect, then ask Claude to find a bakery near you.</li>
         </ol>
+        {{demo_note}}
         <button type="button" class="quiet" id="signout">Sign out</button>
         <p class="fine"><a href="/privacy">Privacy policy</a> <button type="button" class="quiet" data-show="remove">Delete account</button></p>
       </section>

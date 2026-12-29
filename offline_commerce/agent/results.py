@@ -180,7 +180,11 @@ def next_steps(contacts: list[dict], tried_again: Container[str] = ()) -> list[s
 
 
 def after_missed(contact: dict) -> str:
-    step = f"Nobody picked up at {contact['business_name']}. It will be called once more by itself."
+    if contact.get("is_rehearsal"):
+        step = "Nobody picked up your phone. It rings once more by itself in about 5 minutes."
+    else:
+        name = contact["business_name"]
+        step = f"Nobody picked up at {name}. It will be called once more by itself."
     return f"Nothing was ordered yet. {step}" if contact["order"] else step
 
 
@@ -191,7 +195,14 @@ def next_step(contact: dict) -> str | None:
     name, quote, order = contact["business_name"], contact["quotes"], contact["order"]
     if order:
         return after_order(name, contact, quote, order)
+    demo = contact.get("is_rehearsal")
     match contact["outcome"]:
+        case "declined" if demo:
+            return "Whoever answered your phone did not want to talk. Ask for another demo call."
+        case "wrong_number" if demo:
+            return f"Whoever answered your phone did not play {name}. Ask for another demo call."
+        case "voicemail" | "no_answer" if demo:
+            return "Nobody picked up your phone. Ask for another demo call when you can answer."
         case "quoted" if expired(quote):
             return f"This quote expired. Have {name} called again for a new one."
         case "quoted":
@@ -223,7 +234,7 @@ def what_they_asked(name: str, contact: dict) -> str | None:
         return None
     numbered = " ".join(f"{n}. {step.rstrip('.')}." for n, step in enumerate(steps, start=1))
     if contact.get("is_rehearsal"):
-        return f"This was a test call, so do not do this. On a real one, your steps: {numbered}"
+        return f"This was a demo, so do not do this. On a real call, your steps: {numbered}"
     return f"{name} asked you to: {numbered}"
 
 
@@ -249,7 +260,16 @@ def after_quote(name: str, contact: dict) -> str:
 
 def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> str:
     outcome = contact["outcome"]
+    demo = contact.get("is_rehearsal")
     match outcome:
+        case "ordered" if demo:
+            steps = what_they_asked(name, contact) or "Nothing real was ordered or has to be paid."
+            return f"The demo order is placed. {steps}"
+        case "unclear" if demo:
+            return (
+                "The call ended before the order was confirmed. Nothing real was ordered. Start a "
+                "new request to try again."
+            )
         case "ordered" if steps := what_they_asked(name, contact):
             return f"The order is placed. {steps}"
         case "ordered":
@@ -273,6 +293,10 @@ def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> st
             step = f"{change} Approve the new terms, or choose another offer."
         case "unavailable":
             step = f"{name} can no longer do it. Choose another offer, or ask another business."
+        case "declined" if demo:
+            step = "Whoever answered did not take the order. Try the order again."
+        case "voicemail" | "no_answer" if demo:
+            step = "Nobody picked up your phone. Try the order again when you can answer."
         case "declined":
             step = f"{name} would not take the order. Phone it yourself, or choose another offer."
         case "wrong_number":

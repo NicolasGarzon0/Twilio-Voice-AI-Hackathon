@@ -104,7 +104,48 @@ async def answer(request: Request, contact: str) -> Response:
     row = await store.get_contact(id=contact)
     if row is None or row["status"] == "finished":
         return hang_up()
-    return converse(row)
+    return pick_up(row)
+
+
+def pick_up(row: dict) -> Response:
+    """Connect a call to the agent, or first ask if a demo call is welcome on this phone."""
+    if not row["is_rehearsal"] or row["confirmed_at"]:
+        return converse(row)
+    confirm = phone.webhook("/twilio/voice/confirm", contact=row["id"])
+    response = VoiceResponse()
+    menu = Gather(num_digits=1, timeout=6, action=confirm)
+    menu.pause(length=1)
+    menu.say(
+        f"Hello, this is a demo call from {BRAND}, an AI agent that calls local shops. Someone "
+        "signed up with this phone number to try it. If that was you, press 1, and then answer "
+        f"the phone as {row['business_name']}. If it was not you, press 9, and we will never "
+        "call this number again.",
+        loop=2,
+    )
+    response.append(menu)
+    response.redirect(confirm)
+    return twiml(response)
+
+
+@router.post("/twilio/voice/confirm")
+async def confirm(request: Request, contact: str) -> Response:
+    """What someone pressed when asked if a demo call is welcome. Nothing counts as no."""
+    form = await phone.signed_form(request)
+    row = await store.get_contact(id=contact)
+    if row is None or row["status"] == "finished":
+        return hang_up()
+    pressed = form.get("Digits")
+    if pressed == "1":
+        await store.update_contact(contact, confirmed_at=now())
+        return converse(row)
+    if pressed != "9":
+        await store.update_contact(contact, only_if=["queued"], outcome="no_answer")
+        return hang_up()
+    await store.remember_number(row["to_number"], blocked_at=now())
+    await store.update_contact(contact, only_if=["queued"], outcome="declined")
+    response = VoiceResponse()
+    response.say("Done. We will not call this number again. Goodbye.")
+    return twiml(response)
 
 
 def converse(row: dict) -> Response:
@@ -203,7 +244,7 @@ async def inbound(request: Request) -> Response:
     form = await phone.signed_form(request)
     response = VoiceResponse()
     if "Digits" not in form and (contact := await callback(form)):
-        return converse(contact)
+        return pick_up(contact)
     if form.get("Digits") == "1":
         await store.remember_number(form["From"], blocked_at=now())
         response.say("Done. We will not contact this number again. Goodbye.")
@@ -331,7 +372,7 @@ class Call:
             self.agent.interrupted(event.get("utteranceUntilInterrupt", ""))
         elif kind == "dtmf" and event.get("digit") == "1" and self.they_called:
             await self.stop_turn()
-            # In a rehearsal the number is ours, and blocking it would end the testing.
+            # In a rehearsal they only play the business, and blocking them would end the demo.
             if not self.is_rehearsal:
                 await store.remember_number(self.number, blocked_at=now())
             self.start_turn(self.agent.opt_out())

@@ -108,5 +108,5 @@ def test_pages_are_complete(server, path):
     assert "{{" not in page.text
 
 
-def test_the_homepage_says_when_calls_are_rehearsals(server):
-    assert "every call goes to our own test phone" in httpx.get(server).text.replace("\n", " ")
+def test_the_homepage_says_that_it_is_a_demo(server):
+    assert "every call rings your own phone" in httpx.get(server).text.replace("\n", " ")

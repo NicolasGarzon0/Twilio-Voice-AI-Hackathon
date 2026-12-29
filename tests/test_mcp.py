@@ -35,7 +35,9 @@ def claude(server: str, token: str) -> Client:
 
 async def names(client: Client, **arguments) -> list[str]:
     result = await client.call_tool("search_businesses", {"terms": [CATEGORY], **arguments})
-    return [business["name"] for business in result.structured_content["businesses"]]
+    found = result.structured_content["businesses"]
+    assert all(business["name"].endswith(" (demo)") for business in found)
+    return [business["name"].removesuffix(" (demo)") for business in found]
 
 
 def test_signed_out_requests_point_to_the_login(server):
@@ -121,7 +123,7 @@ async def test_search_uses_the_website_check(server, connect, vendors, db):
     async with claude(server, connect()) as client:
         result = await client.call_tool("search_businesses", {"terms": [CATEGORY]})
         found = result.structured_content["businesses"]
-        assert [b["name"] for b in found] == ["Mesa Tuning", "Tempe Tuning"]
+        assert [b["name"] for b in found] == ["Mesa Tuning (demo)", "Tempe Tuning (demo)"]
         assert found[0]["verified_at"] and not found[1]["verified_at"]
 
         db.execute(
@@ -136,6 +138,21 @@ async def test_search_uses_the_website_check(server, connect, vendors, db):
             " where source_id = 'far' and source = 'demo'"
         )
         assert await names(client) == ["Tempe Tuning"]
+
+
+async def test_claude_knows_it_is_a_demo(server, connect, vendors):
+    async with claude(server, connect()) as client:
+        assert client.server_info.name == "Ringaround (demo)"
+        assert "no real business is ever called" in client.instructions
+        tools = await client.list_tools()
+        assert all(tool.title.endswith("(demo)") for tool in tools if is_for_claude(tool))
+        result = await client.call_tool("search_businesses", {"terms": [CATEGORY]})
+        for business in result.structured_content["businesses"]:
+            assert business["phones"] == business["emails"] == []
+
+
+def is_for_claude(tool) -> bool:
+    return "model" in ((tool.meta or {}).get("ui") or {}).get("visibility", ["model"])
 
 
 async def test_profile(server, connect):

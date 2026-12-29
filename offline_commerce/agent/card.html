@@ -241,6 +241,7 @@
       };
 
       function label(call) {
+        if (call.is_rehearsal && call.outcome === "unclear") return "Unclear. Nothing real was ordered";
         if (call.status !== "finished") return STATES[call.status] ?? words(call.status);
         return OUTCOMES[call.outcome] ?? words(call.outcome ?? "finished");
       }
@@ -327,7 +328,7 @@
                 [
                   `${how} ${time}`,
                   call.approved_price !== null && `Order call, up to ${dollars(call.approved_price)}`,
-                  call.is_rehearsal && "Test call, not the real shop",
+                  call.is_rehearsal && "Demo call to your own phone. Answer as the shop",
                 ]
                   .filter(Boolean)
                   .join(". "),
@@ -400,7 +401,7 @@
         if (!hasSteps(call)) return [];
         const ordered = call.outcome === "ordered";
         const then = call.is_rehearsal
-          ? "This was a test call, so do not pay or send anything."
+          ? "This was a demo call, so do not pay or send anything."
           : ordered
             ? "The order is placed. You pay the shop directly."
             : call.can_order
@@ -462,7 +463,7 @@
 
         const most = make("input", { type: "number", min: 0, max: 100000, step: "0.01", required: true, disabled: me.busy });
         const share = make("input", { type: "checkbox", disabled: me.busy });
-        const go = make("button", { className: "main", disabled: me.busy }, me.busy ? "Calling the shop" : "Call and order");
+        const go = make("button", { className: "main", disabled: me.busy }, me.busy ? (call.is_rehearsal ? "Calling your phone" : "Calling the shop") : "Call and order");
         const back = make("button", { type: "button", disabled: me.busy }, "Back");
         back.onclick = () => {
           me.confirming = false;
@@ -474,12 +475,13 @@
           make(
             "p",
             {},
-            `The agent calls ${call.business} back and orders` +
+            (call.is_rehearsal ? "Your phone rings again, and you answer as the shop. The agent orders" : `The agent calls ${call.business} back and orders`) +
               (price === null ? "" : ` at ${dollars(price)}`) +
-              ". If the price or terms are different, it orders nothing and shows you the new ones. You pay the shop directly.",
+              ". If the price or terms are different, it orders nothing and shows you the new ones. " +
+              (call.is_rehearsal ? "No real order is placed." : "You pay the shop directly."),
           ),
           price === null && make("label", {}, "Most you will pay, in dollars", most),
-          make("label", {}, share, "Give the shop my phone number"),
+          make("label", {}, share, call.is_rehearsal ? "Give the shop my phone number, as I would on a real order" : "Give the shop my phone number"),
           make("div", { className: "row" }, go, back),
         );
         form.onsubmit = (event) => {
@@ -539,6 +541,7 @@
             .map((call) => `${call.business}, ${call.approved_price === null ? "quote call" : "order call the user approved"}${call.they_called ? ", where the business called back" : call.is_retry ? ", second try" : ""}, ${label(call).toLowerCase()}`)
             .join("; ") +
           (request.planned.length ? `; ${request.planned.length} more planned` : "") +
+          (request.calls.some((call) => call.is_rehearsal) ? ". This is a demo: the user's own phone rang and they played the business, so never suggest contacting or paying the real one" : "") +
           ". This is newer than anything said in the chat about these calls. Use get_request for details. The user can approve an order on the card, so check there is none before placing one.";
         if (text === told) return;
         told = text;

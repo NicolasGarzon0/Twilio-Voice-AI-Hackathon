@@ -312,8 +312,8 @@ async def test_the_card_shows_a_retry_and_then_its_call(server, connect, shops, 
         request = await missed(client, twilio, shops["Vendor"])
         card = await watch(client, request)
         [planned] = card["planned"]
-        assert (planned["business"], planned["is_retry"]) == ("Vendor", True)
-        assert "called once more by itself" in card["calls"][0]["next_step"]
+        assert (planned["business"], planned["is_retry"]) == ("Vendor (demo)", True)
+        assert "rings once more by itself" in card["calls"][0]["next_step"]
         await make_due(db, server)
         card = await watch(client, request)
         assert card["planned"] == []

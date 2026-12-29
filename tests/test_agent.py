@@ -26,7 +26,8 @@ from offline_commerce.agent.brief import spoken_date
 from offline_commerce.agent.conversation import ASK_ZELLE, MAX_QUESTIONS
 from offline_commerce.config import settings
 
-VENDOR, SECOND, LISTING, TEST_PHONE = (f"+1602555010{n}" for n in range(5, 9))
+VENDOR, SECOND, LISTING = (f"+1602555010{n}" for n in range(5, 8))
+OWN_PHONE = "+16025550100"  # What connect() signs people up with.
 SIGNER = RequestValidator("test-token")
 
 
@@ -38,11 +39,16 @@ class FakeTwilio:
     def __init__(self):
         self.requests = []
         self.line_type = "landline"
+        self.country = "US"
 
     async def request(self, method, url, params=None, data=None, **_):
         self.requests.append((method, urlparse(url).path, dict(data or {})))
         if "/PhoneNumbers/" in url:
-            return Response(200, json.dumps({"line_type_intelligence": {"type": self.line_type}}))
+            found = {
+                "line_type_intelligence": {"type": self.line_type},
+                "country_code": self.country,
+            }
+            return Response(200, json.dumps(found))
         return Response(201, json.dumps({"sid": f"SID{time.monotonic_ns()}"}))
 
     def sent(self, kind):
@@ -126,7 +132,6 @@ def twilio(monkeypatch):
     fake = FakeTwilio()
     monkeypatch.setattr(phone, "make_http_client", lambda: fake)
     monkeypatch.setattr(voice, "CHARACTERS_PER_SECOND", 100_000)
-    monkeypatch.setattr(settings, "test_phone", None)
     return fake
 
 
@@ -139,7 +144,7 @@ def shops(db):
             "delete from requests where id in (select request_id from contacts where to_number"
             " = any(%(ours)s) union select request_id from planned_calls where to_number"
             " = any(%(ours)s))",
-            {"ours": [VENDOR, SECOND, LISTING, TEST_PHONE]},
+            {"ours": [VENDOR, SECOND, LISTING, OWN_PHONE]},
         )
         db.execute("delete from phone_numbers where number like '+1602555010%'")
         db.execute("delete from businesses where source_id like 'agent-%'")
@@ -265,7 +270,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
     ]
     async with mcp(server, connect()) as client:
         request = await ask(client, shops["Vendor"], needed_by="Friday")
-        assert request["contacting"] == [{"business": "Vendor", "is_rehearsal": True}]
+        assert request["contacting"] == [{"business": "Vendor (demo)", "is_rehearsal": True}]
         [call] = twilio.sent("Calls")
         assert (call["To"], call["From"]) == (VENDOR, settings.twilio_phone_number)
         contact = contact_of(call)
@@ -293,7 +298,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
         status = await results(client, request, include_transcripts=True)
         assert status["all_finished"]
         [result] = status["contacts"]
-        assert (result["business"], result["outcome"]) == ("Vendor", "quoted")
+        assert (result["business"], result["outcome"]) == ("Vendor (demo)", "quoted")
         assert result["quote"]["price"] == 40
         assert [said["speaker"] for said in result["transcript"]] == [
             "business", "agent", "business", "agent", "business", "agent", "agent"
@@ -363,15 +368,15 @@ async def test_quotes_come_back_compared(server, connect, shops, twilio, claude,
             await post(call["StatusCallback"], CallStatus="completed")
         status = await results(client, request)
         offers = {offer["business"]: offer for offer in status["comparison"]["offers"]}
-        assert offers["Vendor"]["over_budget_by"] == 10
-        assert offers["Vendor"]["deposit"] == "Half up front"
-        assert offers["Second"]["missing"] == ["whether there is a deposit", "delivery fee"]
-        assert status["comparison"]["suggested_quote_id"] == offers["Vendor"]["quote_id"]
+        assert offers["Vendor (demo)"]["over_budget_by"] == 10
+        assert offers["Vendor (demo)"]["deposit"] == "Half up front"
+        assert offers["Second (demo)"]["missing"] == ["whether there is a deposit", "delivery fee"]
+        assert status["comparison"]["suggested_quote_id"] == offers["Vendor (demo)"]["quote_id"]
         steps = {contact["business"]: contact["next_step"] for contact in status["contacts"]}
-        assert "$60" in steps["Vendor"] and "not be ready in time" in steps["Second"]
+        assert "$60" in steps["Vendor (demo)"] and "not be ready in time" in steps["Second (demo)"]
 
         # The business is not told the budget when the price was already approved.
-        vendor = next(c for c in status["contacts"] if c["business"] == "Vendor")
+        vendor = next(c for c in status["contacts"] if c["business"] == "Vendor (demo)")
         await order(client, vendor, 60)
         claude.requests.clear()
         claude.script = ["Dana wants to order."]
@@ -556,16 +561,14 @@ async def test_real_listings_are_only_reached_when_turned_on(
             answer = await ask(client, shops["Listing"])
             return answer["not_contacted"][0]["reason"] if answer["not_contacted"] else None
 
-        assert "turned off" in await refusal()
-        monkeypatch.setattr(settings, "test_phone", TEST_PHONE)
         assert (await ask(client, shops["Listing"]))["contacting"][0]["is_rehearsal"]
-        assert twilio.sent("Calls")[-1]["To"] == TEST_PHONE
+        assert twilio.sent("Calls")[-1]["To"] == OWN_PHONE
 
         monkeypatch.setattr(settings, "contact_real_businesses", True)
         set_local_hour(db, 21)
         # Planned for the morning instead.
         assert await refusal() is None
-        assert twilio.sent("Calls")[-1]["To"] == TEST_PHONE
+        assert twilio.sent("Calls")[-1]["To"] == OWN_PHONE
         set_local_hour(db, 12)
         assert await refusal() is None
         assert twilio.sent("Calls")[-1]["To"] == LISTING
@@ -580,6 +583,73 @@ async def test_real_listings_are_only_reached_when_turned_on(
         assert "only allowed to business landlines" in await refusal()
         db.execute("update businesses set is_active = false where id = %s", [shops["Listing"]])
         assert "looks closed" in await refusal()
+
+
+async def test_a_demo_call_rings_the_person_who_asked_once_they_agree(
+    server, connect, shops, twilio, claude, db
+):
+    async with mcp(server, connect()) as client:
+        with pytest.raises(ToolError, match="one at a time"):
+            await ask(client, shops["Listing"], shops["Vendor"])
+        request = await ask(client, shops["Listing"])
+        assert "ends in 0100" in request["demo"] and "Listing (demo)" in request["demo"]
+        [call] = twilio.sent("Calls")
+        assert call["To"] == OWN_PHONE
+        contact = contact_of(call)
+
+        answered = (await post(call["Url"])).text
+        assert "press 1" in answered and "ConversationRelay" not in answered
+        confirm = f"{settings.public_url}/twilio/voice/confirm?contact={contact}"
+        assert "ConversationRelay" in (await post(confirm, Digits="1")).text
+        claude.script = [REVIEW]
+        async with on_the_phone(contact) as line:
+            await say(line, "Hello, Listing.")
+            # On the phone it is the plain name.
+            assert "(demo)" not in await listen(line)
+        await post(call["StatusCallback"], CallStatus="completed")
+        [quote] = (await results(client, request))["contacts"]
+        assert quote["business"] == "Listing (demo)"
+
+        # They agreed, so neither the order nor another shop asks again.
+        placed = await order(client, quote)
+        assert "ends in 0100" in placed["demo"]
+        assert "ConversationRelay" in (await post(twilio.sent("Calls")[-1]["Url"])).text
+
+    # Someone else who signed up with the same number has to ask again.
+    db.execute("update contacts set status = 'finished' where to_number = %s", [OWN_PHONE])
+    async with mcp(server, connect()) as stranger:
+        await ask(stranger, shops["Listing"])
+        assert "press 1" in (await post(twilio.sent("Calls")[-1]["Url"])).text
+
+
+async def test_a_phone_that_never_agreed_is_left_alone(server, connect, shops, twilio, db):
+    async def answer(digits=None):
+        call = twilio.sent("Calls")[-1]
+        url = f"{settings.public_url}/twilio/voice/confirm?contact={contact_of(call)}"
+        said = (await post(url, **({"Digits": digits} if digits else {}))).text
+        await post(call["StatusCallback"], CallStatus="completed")
+        return said
+
+    async def refusal(client):
+        return (await ask(client, shops["Listing"]))["not_contacted"][0]["reason"]
+
+    async with mcp(server, connect()) as client:
+        twilio.country = "JM"
+        assert "United States and Canada" in await refusal(client)
+        assert twilio.sent("Calls") == []
+        twilio.country = "US"
+        for _ in range(3):
+            assert (await ask(client, shops["Listing"]))["contacting"]
+            assert "<Hangup" in await answer()
+        assert "Nobody pressed 1" in await refusal(client)
+        # The number is protected from everyone, not only from this person.
+        async with mcp(server, connect()) as other:
+            assert "Nobody pressed 1" in await refusal(other)
+
+        db.execute("update contacts set created_at = created_at - interval '25 hours'")
+        assert (await ask(client, shops["Listing"]))["contacting"]
+        assert "not call this number again" in await answer("9")
+        assert "never to call it again" in await refusal(client)
 
 
 async def test_requests_are_private_and_can_be_cancelled(server, connect, shops, twilio, claude):
@@ -629,7 +699,7 @@ async def test_the_daily_limit(server, connect, shops, twilio, claude, db):
         calls = len(twilio.sent("Calls"))
         await make_due(db, server)
         assert len(twilio.sent("Calls")) == calls + 1
-        assert (await order(client, contact))["business"] == "Vendor"
+        assert (await order(client, contact))["business"] == "Vendor (demo)"
 
 
 async def test_the_limit_for_everyone_counts_every_call(server, connect, shops, twilio, claude, db):
@@ -684,7 +754,8 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
         )
         started = await order(client, contact, customer_phone="+16025550123")
         assert started == {
-            "request_id": request["request_id"], "business": "Vendor", "is_rehearsal": True,
+            "request_id": request["request_id"], "business": "Vendor (demo)",
+            "demo": None, "is_rehearsal": True,
             "call_at": None,
             "live_card": False,
         }  # fmt: skip
@@ -884,10 +955,10 @@ async def test_a_missed_call_is_tried_once_more(server, connect, shops, twilio, 
         assert not status["all_finished"]
         [planned] = status["planned"]
         assert (planned["business"], planned["is_retry"], planned["is_order"]) == (
-            "Vendor", True, False
+            "Vendor (demo)", True, False
         )  # fmt: skip
         assert status["contacts"][0]["next_step"] == (
-            "Nobody picked up at Vendor. It will be called once more by itself."
+            "Nobody picked up your phone. It rings once more by itself in about 5 minutes."
         )
 
         # Waking the service early changes nothing.
@@ -917,7 +988,7 @@ async def test_voicemail_is_tried_again_but_a_person_who_hung_up_is_not(
             claude.script = [{**REVIEW, "outcome": outcome, "price": None}]
             await post(call["StatusCallback"], CallStatus="completed")
         status = await results(client, request)
-        assert [planned["business"] for planned in status["planned"]] == ["Vendor"]
+        assert [planned["business"] for planned in status["planned"]] == ["Vendor (demo)"]
 
 
 async def test_planned_calls_can_be_cancelled(server, connect, shops, twilio, db):
@@ -1075,15 +1146,15 @@ async def test_a_missed_order_call_is_tried_again(server, connect, shops, twilio
         [planned] = (await results(client, request))["planned"]
         assert planned["is_order"]
         assert (await results(client, request))["contacts"][-1]["next_step"] == (
-            "Nothing was ordered yet. Nobody picked up at Vendor. It will be called once more by "
-            "itself."
+            "Nothing was ordered yet. Nobody picked up your phone. It rings once more by itself in "
+            "about 5 minutes."
         )
 
         # Ordering elsewhere replaces it, so nothing is bought twice.
         await order(client, other)
         await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
         [planned] = (await results(client, request))["planned"]
-        assert planned["business"] == "Second"
+        assert planned["business"] == "Second (demo)"
         await make_due(db, server)
         call = twilio.sent("Calls")[-1]
         assert call["To"] == SECOND
@@ -1200,7 +1271,7 @@ async def test_strangers_and_repeat_callers_hear_the_menu(server, connect, shops
 
 def test_approval_page_says_it_can_contact_businesses(server):
     page = httpx.get(f"{server}/oauth/consent").text
-    assert "call businesses you pick" in page and "{{" not in page
+    assert "calls <strong>your own phone</strong>" in page and "{{" not in page
 
 
 def test_without_keys_nothing_can_be_contacted():
@@ -1349,7 +1420,7 @@ async def test_another_offer_can_be_ordered_right_away(server, connect, shops, t
         assert contact["quote"]["customer_steps"] == VANILLA["customer_steps"]
         step = contact["next_step"]
         assert "vanilla cake for 12 instead of what you asked for" in step
-        assert "test call" in step and step.index("1. Send $32.50") < step.index("order it at $65")
+        assert "a demo" in step and step.index("1. Send $32.50") < step.index("order it at $65")
         comparison = (await results(client, request))["comparison"]
         assert "not exactly what you asked for" in comparison["suggestion"]
         card = await client.call_tool("watch_request", {"request_id": request["request_id"]})
@@ -1371,7 +1442,7 @@ async def test_another_offer_can_be_ordered_right_away(server, connect, shops, t
         claude.script = [{**ORDERED, **VANILLA, "outcome": "ordered"}]
         await post(call["StatusCallback"], CallStatus="completed")
         placed = (await results(client, request))["contacts"][-1]
-        assert placed["next_step"].startswith("The order is placed.")
+        assert placed["next_step"].startswith("The demo order is placed.")
         assert "2. Text them the receipt." in placed["next_step"]
 
 

@@ -1,9 +1,11 @@
 """The tools that let Claude contact businesses for the user."""
 
 import asyncio
+import inspect
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -17,7 +19,7 @@ from twilio.base.exceptions import TwilioException
 
 from offline_commerce import database
 from offline_commerce.agent import phone, review, store
-from offline_commerce.agent.brief import dollars
+from offline_commerce.agent.brief import dollars, shown_name
 from offline_commerce.agent.results import QUOTE_DAYS, Comparison, compare, expiry, next_steps
 from offline_commerce.config import US_NUMBER, settings
 
@@ -33,6 +35,10 @@ BAD_WEBSITES = ("closing", "gone", "moved", "parked", "wrong_site")
 CARD = "ui://ringaround/calls.html"
 SHOWS_CARD = AppConfig(resource_uri=CARD)
 
+# Demo calls to a phone that never agreed to them, per person and per phone in 24 hours.
+UNCONFIRMED_CALLS = 3
+DEMO_COUNTRIES = ("US", "CA")
+
 # Every business asks about these, and the user may not be there to answer during a call.
 QUESTIONS = {
     "details": "size, quantity, flavor or color, pickup or delivery, whatever fits the item",
@@ -41,10 +47,31 @@ QUESTIONS = {
 }
 
 
+def titled(title: str) -> str:
+    return f"{title} (demo)" if settings.is_demo else title
+
+
+def demo_note[Tool: Callable](note: str) -> Callable[[Tool], Tool]:
+    """Start a tool's description with what is different in the demo."""
+
+    def add(tool: Tool) -> Tool:
+        if settings.is_demo:
+            tool.__doc__ = f"DEMO: {note}\n\n{inspect.cleandoc(tool.__doc__)}"
+        return tool
+
+    return add
+
+
+Demo = Annotated[
+    str | None,
+    Field(description="Set in the demo. Tell the user this now, in your own words"),
+]
+
+
 class Started(BaseModel):
     business: str
     is_rehearsal: bool = Field(
-        description="True when this reached a test phone instead of the real business"
+        description="True in the demo: this never reaches the real business. The user plays it"
     )
 
 
@@ -82,6 +109,7 @@ LiveCard = Annotated[
 
 class RequestStarted(BaseModel):
     request_id: UUID
+    demo: Demo = None
     live_card: LiveCard = False
     contacting: list[Started]
     planned: list[Planned] = Field(description="Closed now, so called when they are likely open")
@@ -127,6 +155,7 @@ class Order(BaseModel):
 
 class OrderStarted(BaseModel):
     request_id: UUID
+    demo: Demo = None
     business: str
     is_rehearsal: bool
     call_at: datetime | None = Field(
@@ -202,8 +231,13 @@ class RequestStatus(BaseModel):
 
 
 @tools.tool(
+    title=titled("Request quotes"),
     app=SHOWS_CARD,
     annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
+@demo_note(
+    "no real business is called. The user's own phone rings, and they answer as the business with "
+    "made up prices. Tell them so before the first call, and contact one business at a time."
 )
 async def request_quotes(
     business_ids: Annotated[
@@ -251,8 +285,8 @@ async def request_quotes(
     Businesses ask about details the agent cannot check with the user during a call. So first ask
     the user, in one message, for whatever is missing: the details that change the price of this
     item, when they need it, and their budget. Then show which businesses you will contact and
-    what you will ask, and get a yes. If a business could not be contacted, say why and offer its
-    phone number or another business.
+    what you will ask, and get a yes. If a business could not be contacted, say why and offer
+    another one.
 
     If a business already offered something at a price, even something else than was asked for,
     and the user wants that, do not ask it again: use place_order with that quote. The agent
@@ -275,7 +309,7 @@ async def request_quotes(
             "preference, put details, date or budget in user_left_open."
         )
     profiles = await database.request(
-        "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "full_name"}
+        "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "full_name,phone"}
     )
     if not profiles:
         raise ToolError(f"No profile yet. Finish signing up at {settings.public_url}/account")
@@ -290,6 +324,14 @@ async def request_quotes(
     )
     if len(businesses) < len(ids):
         raise ToolError("Unknown business id. Use ids from search_businesses.")
+    # Demo vendors are numbers of ours. Any other listing rings the user in the demo.
+    rings_user = settings.is_demo and any(b["source"] != "demo" for b in businesses)
+    if rings_user and len(businesses) > 1:
+        raise ToolError(
+            "Nobody was called yet. In this demo every business rings the user's own phone, so "
+            "contact one at a time. Ask the user which one goes first."
+        )
+    own_phone = profiles[0]["phone"]
 
     [request] = await store.request(
         "POST",
@@ -305,11 +347,12 @@ async def request_quotes(
             "left_open": [answer for answer in left_open if "budget" not in answer.casefold()],
         },
     )
-    results = await asyncio.gather(*(start(request, b) for b in businesses))
+    results = await asyncio.gather(*(start(request, b, own_phone) for b in businesses))
     contacting = [result for result in results if isinstance(result, Started)]
     planned = [result for result in results if isinstance(result, Planned)]
     return RequestStarted(
         request_id=request["id"],
+        demo=play_along(contacting[0].business, own_phone) if rings_user and contacting else None,
         live_card=shows_card(context) and bool(contacting or planned),
         contacting=contacting,
         planned=planned,
@@ -317,18 +360,26 @@ async def request_quotes(
     )
 
 
-async def start(request: dict, business: dict) -> Started | Planned | NotContacted:
-    name = business["name"]
+def play_along(business: str, number: str) -> str:
+    return (
+        f"This is a demo, so {business} is not called. The user's own phone, which ends in "
+        f"{number[-4:]}, rings now from {settings.twilio_phone_number}. They pick up, press 1 if "
+        "a voice asks for it, and answer as the business. They can make up everything."
+    )
+
+
+async def start(request: dict, business: dict, own_phone: str) -> Started | Planned | NotContacted:
+    # Demo vendors are numbers of ours.
+    rehearsal = business["source"] == "demo" or not settings.contact_real_businesses
+    name = shown_name(business["name"], rehearsal)
     if not business["is_active"] or business["website_status"] in BAD_WEBSITES:
         return NotContacted(business=name, reason="This listing looks closed or out of date.")
 
     number = next((p for p in business["phones"] if re.match(US_NUMBER, p)), None)
-    # Demo vendors are numbers of ours.
-    rehearsal = business["source"] == "demo"
-    if not rehearsal and not settings.contact_real_businesses:
-        if settings.test_phone is None:
-            return NotContacted(business=name, reason="Contacting real businesses is turned off.")
-        number, rehearsal = settings.test_phone, True
+    if rehearsal and business["source"] != "demo":
+        number = own_phone
+        if refusal := await refuse_demo(request["user_id"], number):
+            return NotContacted(business=name, reason=refusal)
     if number is None:
         return NotContacted(business=name, reason="This listing has no US phone number.")
 
@@ -352,6 +403,52 @@ async def start(request: dict, business: dict) -> Started | Planned | NotContact
     if refusal:
         return NotContacted(business=name, reason=refusal)
     return Started(business=name, is_rehearsal=rehearsal)
+
+
+async def refuse_demo(user_id: str, number: str) -> str | None:
+    """Why this phone gets no demo call. Until it agreed to them, it may be a stranger's."""
+    known = await store.request("GET", "/phone_numbers", params={"number": f"eq.{number}"})
+    if known and known[0]["blocked_at"]:
+        return "Someone on this phone asked us never to call it again."
+    contacts = {"select": "to_number,requests!inner(user_id)", "is_rehearsal": "is.true"}
+    agreed = await store.request(
+        "GET",
+        "/contacts",
+        params={
+            **contacts,
+            "to_number": f"eq.{number}",
+            "requests.user_id": f"eq.{user_id}",
+            "confirmed_at": "not.is.null",
+            "limit": 1,
+        },
+    )
+    if agreed:
+        return None
+    since = datetime.now(UTC) - timedelta(hours=24)
+    unconfirmed = await store.request(
+        "GET",
+        "/contacts",
+        params={**contacts, "confirmed_at": "is.null", "created_at": f"gt.{since.isoformat()}"},
+    )
+    if any(
+        count >= UNCONFIRMED_CALLS
+        for count in (
+            sum(c["to_number"] == number for c in unconfirmed),
+            sum(c["requests"]["user_id"] == user_id for c in unconfirmed),
+        )
+    ):
+        return (
+            f"Nobody pressed 1 on the last {UNCONFIRMED_CALLS} demo calls, so there are no more "
+            f"today. To go on now, call {settings.twilio_phone_number} from your phone."
+        )
+    try:
+        country = await phone.country_of(number)
+    except (TwilioException, OSError, TimeoutError):
+        log.exception("Could not look up a phone for the demo")
+        return "The phone service did not accept this."
+    if country not in DEMO_COUNTRIES:
+        return "The demo can only call phones in the United States and Canada."
+    return None
 
 
 async def plan_if_closed(
@@ -404,8 +501,13 @@ async def dial(number: str, is_rehearsal: bool, opener: str, **arguments: Any) -
 
 
 @tools.tool(
+    title=titled("Place order"),
     app=SHOWS_CARD,
     annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
+@demo_note(
+    "no real order is placed and nothing is paid. The user's own phone rings again, and they "
+    "answer as the business."
 )
 async def place_order(
     quote_id: Annotated[UUID, Field(description="From get_request, for the quote the user chose")],
@@ -448,7 +550,7 @@ async def place_order(
             "contact_id": f"eq.{quote_id}",
             "select": (
                 "price,created_at,contacts(request_id,business_id,business_name,to_number,"
-                "is_rehearsal,outcome)"
+                "is_rehearsal,outcome,businesses(source))"
             ),
         },
     )
@@ -456,6 +558,7 @@ async def place_order(
         raise ToolError("No such quote. Use a quote_id from get_request.")
     [quote] = rows
     quoted = quote["contacts"]
+    name = shown_name(quoted["business_name"], quoted["is_rehearsal"])
     if quoted["outcome"] not in ("quoted", "changed"):
         raise ToolError("This is not an offer that can be ordered.")
     if expiry(quote) < datetime.now(UTC):
@@ -489,9 +592,12 @@ async def place_order(
             )
     if refusal:
         raise ToolError(refusal)
+    listing = quoted["businesses"]
+    rings_user = quoted["is_rehearsal"] and listing and listing["source"] != "demo"
     return OrderStarted(
         request_id=quoted["request_id"],
-        business=quoted["business_name"],
+        demo=play_along(name, quoted["to_number"]) if rings_user else None,
+        business=name,
         is_rehearsal=quoted["is_rehearsal"],
         call_at=call_at,
         live_card=shows_card(context),
@@ -529,7 +635,13 @@ async def fetch(request_id: UUID) -> dict:
     )
     if not rows:
         raise ToolError("No such request.")
-    return rows[0]
+    return with_shown_names(rows[0])
+
+
+def with_shown_names(request: dict) -> dict:
+    for call in (*request["contacts"], *request["planned_calls"]):
+        call["business_name"] = shown_name(call["business_name"], call["is_rehearsal"])
+    return request
 
 
 def still_to_come(request: dict) -> tuple[list[Planned], list[str | None]]:
@@ -561,7 +673,10 @@ async def finish_stuck(contacts: list[dict]) -> bool:
     return bool(stuck)
 
 
-@tools.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+@tools.tool(
+    title=titled("List past requests"),
+    annotations={"readOnlyHint": True, "openWorldHint": False},
+)
 async def list_requests(
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
 ) -> list[PastRequest]:
@@ -589,11 +704,19 @@ async def list_requests(
     for row in rows:
         for contact in row["contacts"]:
             contact["price"] = (contact.pop("quotes") or {}).get("price")
+            contact["business"] = shown_name(contact["business"], contact["is_rehearsal"])
             contact["was_order"] = contact.pop("orders") is not None
     return [PastRequest(**row) for row in rows]
 
 
-@tools.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+@tools.tool(
+    title=titled("Check a request"),
+    annotations={"readOnlyHint": True, "openWorldHint": False},
+)
+@demo_note(
+    "the user played the business, so no quote or order is real. Never suggest contacting the real "
+    "one, paying it or sending it anything."
+)
 async def get_request(
     request_id: UUID,
     include_transcripts: Annotated[
@@ -661,7 +784,10 @@ async def get_request(
     )  # fmt: skip
 
 
-@tools.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+@tools.tool(
+    title=titled("Cancel a request"),
+    annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
 async def cancel_request(request_id: UUID) -> str:
     """Stop a request: hang up its calls and drop the planned ones.
 

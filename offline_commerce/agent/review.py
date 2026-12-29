@@ -230,7 +230,7 @@ async def finish(contact_id: str) -> None:
                 **review.model_dump(include=TERMS),
             },
         )
-    # In a rehearsal the number is ours, so nothing said on it is a business's wish.
+    # In a rehearsal someone plays the business, so nothing they say is its wish.
     if review.do_not_contact and not contact["is_rehearsal"]:
         await store.remember_number(contact["to_number"], blocked_at=now())
     await close(contact_id, outcome=outcome, summary=review.summary)

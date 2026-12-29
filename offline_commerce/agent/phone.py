@@ -95,6 +95,11 @@ async def hang_up(call_sid: str) -> None:
     await twilio().calls(call_sid).update_async(status="completed")
 
 
+async def country_of(number: str) -> str | None:
+    """Such as US. Numbers that start with +1 can be in other countries, where calls cost more."""
+    return (await twilio().lookups.v2.phone_numbers(number).fetch_async()).country_code
+
+
 async def learn_line_type(number: str) -> None:
     """Look up whether a number is a landline, once."""
     known = await store.request("GET", "/phone_numbers", params={"number": f"eq.{number}"})

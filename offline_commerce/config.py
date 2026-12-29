@@ -25,13 +25,11 @@ class Settings(BaseSettings):
     twilio_auth_token: SecretStr | None = None
     twilio_phone_number: str | None = Field(None, pattern=US_NUMBER)
 
-    # Real listings are never contacted while this is off. Calls meant for them go
-    # to test_phone, or nowhere without one.
+    # While this is off the service is a demo: no real listing is ever called. The phone of the
+    # person who asks rings instead, and they play the business.
     contact_real_businesses: bool = False
-    test_phone: str | None = Field(None, pattern=US_NUMBER)
 
     # Shown on the privacy page.
-    support_email: str | None = None
 
     @property
     def can_contact(self) -> bool:
@@ -44,6 +42,10 @@ class Settings(BaseSettings):
                 self.twilio_phone_number,
             )
         )
+
+    @property
+    def is_demo(self) -> bool:
+        return self.can_contact and not self.contact_real_businesses
 
 
 settings = Settings()

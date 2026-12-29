@@ -9,6 +9,11 @@ BRAND = "Ringaround"
 LOCAL_TIME = timezone(timedelta(hours=-7))
 
 
+def shown_name(business: str, is_rehearsal: bool) -> str:
+    """A business as people and Claude see it. The agent on the phone uses the plain name."""
+    return f"{business} (demo)" if is_rehearsal else business
+
+
 def dollars(amount: float) -> str:
     return f"${amount:,.2f}".removesuffix(".00")
 

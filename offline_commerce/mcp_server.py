@@ -11,7 +11,9 @@ from fastmcp.server.auth.providers.supabase import SupabaseProvider
 from pydantic import BaseModel, Field
 
 from offline_commerce import database
+from offline_commerce.agent.brief import shown_name
 from offline_commerce.agent.card import tools
+from offline_commerce.agent.tools import demo_note, titled
 from offline_commerce.config import settings
 
 INSTRUCTIONS = """\
@@ -34,9 +36,20 @@ else than was asked for, say so, and order that offer if the user wants it. When
 already accepted it during the call (customer_answers), offer to order it.
 To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
-directly, so tell them about any deposit. When is_rehearsal is true the call
-went to a test phone, so say the quote or order is not with the real business.
-For something the user asked for before, use list_requests.
+directly, so tell them about any deposit. For something the user asked for before, use
+list_requests.
+"""
+DEMO = """\
+Ringaround is in DEMO MODE. This overrides everything else here and in the tools.
+The listings are real, but no real business is ever called. Every call rings the user's
+own phone, and the user plays the business, making up the price and the ready time.
+- Say this before the first call. On that call a voice asks them to press 1.
+- Contact one business at a time, because they all ring the same phone.
+- Keep "(demo)" after a business's name, and call results demo quotes and demo orders.
+- Never give or look up the phone number, email or address of a real business so the user
+  can contact it, and never suggest calling, visiting, paying or sending anything to one.
+  It knows nothing about the request. If a call fails, offer to ring the user's phone again
+  or to pick another business. If they want to buy for real, say the demo cannot do that.
 """
 NOT_CONTACTING = """\
 This server cannot contact a business yet. Offer the user the phone number
@@ -48,8 +61,10 @@ or website instead.
 fastmcp.settings.enable_subscriptions_listen = False
 
 mcp = FastMCP(
-    "Ringaround",
-    instructions=INSTRUCTIONS + (CONTACTING if settings.can_contact else NOT_CONTACTING),
+    titled("Ringaround"),
+    instructions=(DEMO if settings.is_demo else "")
+    + INSTRUCTIONS
+    + (CONTACTING if settings.can_contact else NOT_CONTACTING),
     auth=SupabaseProvider(project_url=settings.supabase_url, base_url=settings.public_url),
 )
 
@@ -73,7 +88,7 @@ class Business(BaseModel):
     distance_miles: float | None = Field(
         description="From the center of the city, when the search named one"
     )
-    phones: list[str]
+    phones: list[str] = Field(description="Left out in the demo, like emails")
     emails: list[str]
     websites: list[str]
     is_chain: bool
@@ -121,20 +136,24 @@ async def find_city(name: str) -> dict:
     raise ToolError(f"{name} is not covered yet. Covered cities: {covered}")
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(title=titled("Get my profile"), annotations=READ_ONLY)
 async def get_my_profile() -> Profile:
     """Get the user's name and metro area."""
     row = await fetch_profile()
     return Profile(full_name=row["full_name"], metro=row["metros"]["name"])
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(title=titled("List cities"), annotations=READ_ONLY)
 async def list_cities() -> list[str]:
     """List the cities a search can center on."""
     return [city["name"] for city in await fetch_cities()]
 
 
-@mcp.tool(annotations=READ_ONLY)
+@mcp.tool(title=titled("Search businesses"), annotations=READ_ONLY)
+@demo_note(
+    "the businesses are real, but they are never called. Calls ring the user's own phone. Phone "
+    "numbers and emails are left out. Do not look them up or suggest contacting a business."
+)
 async def search_businesses(
     terms: Annotated[
         list[Annotated[str, Field(min_length=2, max_length=60)]],
@@ -181,6 +200,9 @@ async def search_businesses(
             "max_results": limit,
         },
     )
+    if settings.is_demo:
+        for row in rows:
+            row |= {"name": shown_name(row["name"], True), "phones": [], "emails": []}
     return SearchResults(
         searched=searched,
         total_matches=rows[0]["total_matches"] if rows else 0,

@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from offline_commerce import account
 from offline_commerce.agent import later, voice
+from offline_commerce.agent.tools import titled
 from offline_commerce.config import settings
 from offline_commerce.mcp_server import mcp
 
@@ -20,29 +21,27 @@ mcp_app = mcp.http_app(path="/mcp", stateless_http=True, json_response=True)
 
 app = FastAPI(lifespan=mcp_app.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-CONTACT_TERMS = (
-    "<p>When you ask it to, it can call businesses you pick. An AI assistant asks them"
-    " for a quote and shares your first name and your request. It places an order only after"
-    " you approve that quote, and gives the business your phone number only if you agree. It"
-    " cannot pay for anything.</p>"
-    if settings.can_contact
-    else "<p>It cannot contact a business or spend money.</p>"
-)
-if settings.contact_real_businesses and settings.can_contact:
-    PREVIEW = ""
-elif settings.can_contact:
-    PREVIEW = (
-        "Ringaround is a preview. Search covers real shops, but every call goes to our own test"
-        " phone for now, so no real shop is called and no real order is placed."
+if settings.is_demo:
+    CONTACT_TERMS = (
+        "<p>This is a demo. When you ask it to, it calls <strong>your own phone</strong>, never a"
+        " business. An AI assistant asks for a quote, and you answer as the business. It repeats"
+        " your first name and your request, and it cannot pay for anything.</p>"
     )
+    PREVIEW = (
+        "Ringaround is a demo. Search covers real shops, but every call rings your own phone and"
+        " you play the shop. No real shop is called and no real order is placed."
+    )
+elif settings.can_contact:
+    CONTACT_TERMS = (
+        "<p>When you ask it to, it can call businesses you pick. An AI assistant asks them"
+        " for a quote and shares your first name and your request. It places an order only after"
+        " you approve that quote, and gives the business your phone number only if you agree. It"
+        " cannot pay for anything.</p>"
+    )
+    PREVIEW = ""
 else:
+    CONTACT_TERMS = "<p>It cannot contact a business or spend money.</p>"
     PREVIEW = "Ringaround is a preview. It can search for shops, and calling is turned off for now."
-SUPPORT = (
-    "<p>To ask about, correct or delete what we hold about you, email"
-    f' <a href="mailto:{escape(settings.support_email)}">{escape(settings.support_email)}</a>.</p>'
-    if settings.support_email
-    else ""
-)
 
 
 def read_page(name: str, **parts: str) -> str:
@@ -61,8 +60,28 @@ HOME_PAGE = read_page(
     bakery=BAKERY,
     preview=f'<p class="preview">{PREVIEW}</p>' if PREVIEW else "",
 )
-PRIVACY_PAGE = read_page("privacy.html", support=SUPPORT)
-ACCOUNT_PAGE = read_page("account.html", street=STREET, contact_terms=CONTACT_TERMS)
+PRIVACY_PAGE = read_page(
+    "privacy.html",
+    demo_calls=(
+        "<li>While Ringaround is a demo, its calls ring your own mobile number instead of a"
+        " business. If nobody who picked up agreed to a call, we keep that number after your"
+        " account is deleted, to limit calls to people who did not ask for them.</li>"
+        if settings.is_demo
+        else ""
+    ),
+)
+ACCOUNT_PAGE = read_page(
+    "account.html",
+    street=STREET,
+    contact_terms=CONTACT_TERMS,
+    server_name=titled("Ringaround"),
+    phone_hint="The demo calls this number" if settings.is_demo else "",
+    demo_note=(
+        "<p>This is a demo: your own phone rings and you play the shop. No real shop is called.</p>"
+        if settings.is_demo
+        else ""
+    ),
+)
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "

@@ -1,13 +1,11 @@
 import { look, street } from "./street.js";
 
 const config = JSON.parse(document.querySelector('meta[name="config"]').content);
-// Read before the client starts, because it clears what an emailed link put in the address.
-const link = new URLSearchParams(location.hash.slice(1));
 const db = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
 const authorizationId = new URLSearchParams(location.search).get("authorization_id");
 
 const $ = (id) => document.getElementById(id);
-const VIEWS = ["loading", "signup", "signin", "forgot", "sent", "reset", "consent", "account", "remove"];
+const VIEWS = ["loading", "signup", "signin", "consent", "account", "remove"];
 
 function show(view) {
   for (const id of VIEWS) $(id).hidden = id !== view;
@@ -146,14 +144,6 @@ async function advance() {
   street.classList.add("cheer");
 }
 
-/** Open the page an emailed reset link leads to, or say why the link did not work. */
-async function openLink() {
-  if (link.get("type") === "recovery" && (await currentUser())) return show("reset");
-  if (!link.has("error_code")) return advance();
-  show("forgot");
-  report("That link has expired or was already used. Send yourself a new one.");
-}
-
 function showSignup({ needsCredentials }) {
   $("credentials").hidden = !needsCredentials;
   $("credentials").disabled = !needsCredentials;
@@ -215,40 +205,6 @@ $("signin").addEventListener("submit", (event) => {
   const form = Object.fromEntries(new FormData(event.target));
   attempt(event.submitter, async () => {
     unwrap(await db.auth.signInWithPassword(form));
-    await advance();
-  });
-});
-
-$("forgot").addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (!ready(event.target)) return;
-  const { email } = Object.fromEntries(new FormData(event.target));
-  attempt(event.submitter, async () => {
-    // Come back to this same page, so that connecting Claude can continue.
-    const redirectTo = location.origin + location.pathname + location.search;
-    const { error } = await db.auth.resetPasswordForEmail(email, { redirectTo });
-    if (error?.code === "email_address_not_authorized") {
-      throw new Error("Password reset emails are not available yet.");
-    }
-    if (error?.code === "over_email_send_rate_limit") {
-      throw new Error("Too many reset emails were sent. Try again in an hour.");
-    }
-    if (error) throw error;
-    $("sent-to").textContent = email;
-    show("sent");
-  });
-});
-
-$("reset").addEventListener("submit", (event) => {
-  event.preventDefault();
-  if (!ready(event.target)) return;
-  hidePasswords();
-  const { password } = Object.fromEntries(new FormData(event.target));
-  attempt(event.submitter, async () => {
-    const { error } = await db.auth.updateUser({ password });
-    // Typing the old password is fine: it is still the one they want.
-    if (error && error.code !== "same_password") throw error;
-    event.target.reset();
     await advance();
   });
 });
@@ -339,15 +295,12 @@ for (const button of document.querySelectorAll("[data-show]")) {
     show(button.dataset.show);
   });
 }
-$("to-forgot").addEventListener("click", () => {
-  $("forgot-email").value = $("signin-email").value;
-});
 $("to-signup").addEventListener("click", () => showSignup({ needsCredentials: true }));
 
 try {
   const metros = unwrap(await db.from("metros").select("slug,name").order("name"));
   $("signup").elements.metro_slug.append(...metros.map(({ slug, name }) => new Option(name, slug)));
-  await openLink();
+  await advance();
 } catch (error) {
   report(error.message);
 }

@@ -1,24 +1,83 @@
 # Ringaround
 
-The name is a placeholder. It appears on the account pages, in the MCP server and
-in `production.env`.
-
 An MCP server that lets Claude find local businesses, including the ones you can
 only reach by phone. Built for the Twilio Voice AI Hackathon.
 
 In this repo today: sign up, pick a metro area, connect Claude, search real businesses
 in the Phoenix metro, and an AI agent that calls them for a quote and calls
 back to order the one you approve. The agent
-stays off until its keys are set, and never reaches a real business until that is
-turned on too.
+stays off until its keys are set.
+
+**It runs as a demo.** Search covers real shops, but no real shop is ever called. Every call
+rings your own phone, and you play the shop.
+
+## Try the demo
+
+You need Claude with custom connectors, and a US or Canadian mobile at hand. It takes about
+10 minutes and costs you nothing.
+
+1. In Claude, open [connector settings](https://claude.ai/customize/connectors), add a custom
+   connector named `Ringaround (demo)` with the address `https://ringaround.vercel.app/mcp`, and
+   choose Connect.
+2. Create an account with **your own mobile number**, because that is the phone that rings.
+3. Ask Claude: *"Find a bakery near me and get a quote for a dozen vanilla cupcakes for Friday at
+   noon, under $60."* Pick one shop when it asks.
+4. Your phone rings from +1 417 265 5803. On the first call, press 1 to confirm that you asked for
+   it. Then answer as the shop and make up a price.
+5. Approve the quote on the card in Claude. Your phone rings again for the order.
+
+[docs/demo-script.md](docs/demo-script.md) has what to say at every step, what you should see, and
+other endings to try.
 
 ## How it fits together
+
+```mermaid
+flowchart TB
+    person(["You"])
+    phone(["The shop's phone<br/>(your own in the demo)"])
+    overture["Overture Maps<br/>and shop websites"]
+
+    subgraph claude ["Claude"]
+        chat["Chat"]
+        card["Live call card"]
+    end
+
+    subgraph vercel ["Ringaround on Vercel"]
+        pages["Sign up and<br/>approve Claude"]
+        mcp["MCP server<br/>/mcp"]
+        agent["Phone agent<br/>/twilio, /calls/due"]
+    end
+
+    subgraph supabase ["Supabase"]
+        auth["Auth<br/>(OAuth server)"]
+        db[("Postgres: listings, requests,<br/>calls, quotes, orders, limits")]
+        cron["pg_cron<br/>every minute"]
+    end
+
+    twilio["Twilio Voice and<br/>ConversationRelay"]
+    models["Claude API<br/>talks, then reviews the call"]
+
+    person --> chat
+    person --> pages
+    chat -->|"search, request quotes, order"| mcp
+    card -->|"watch, answer, approve"| mcp
+    pages --> auth
+    chat -->|"OAuth"| auth
+    mcp -->|"the user's own token"| db
+    mcp -->|"places the call"| twilio
+    twilio <-->|"voice"| phone
+    twilio <-->|"text over WebSocket"| agent
+    agent <--> models
+    agent -->|"transcript, quote, order"| db
+    cron -->|"retries and later calls"| agent
+    overture -->|"GitHub workflow"| db
+```
 
 | Piece | Where | What it does |
 | --- | --- | --- |
 | Web service | `offline_commerce/app.py` | Serves the MCP server at `/mcp` and the pages |
 | MCP tools | `offline_commerce/mcp_server.py` | What Claude can call |
-| Pages | `offline_commerce/static/` | Homepage, privacy policy, and signing up, resetting a password or approving Claude |
+| Pages | `offline_commerce/static/` | Homepage, privacy policy, and signing up or approving Claude |
 | Account deletion | `offline_commerce/account.py` | Deletes an account after the password is typed again |
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
@@ -88,6 +147,21 @@ message: an app
 So `live_card` and `card_is_open` tell Claude to leave the progress to the card.
 
 Apps that cannot show cards, such as Claude Code, use `get_request` as before.
+
+## How the demo works
+
+Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
+
+- `request_quotes` calls the number in the person's own profile, one business at a time.
+- Anyone can type any number at sign up. So the first call to a phone plays a fixed message and
+  goes on only after someone presses 1. Pressing 9 blocks the number for good. After three calls
+  that nobody confirmed in 24 hours, that person and that number get no more.
+- Before the first call, Twilio Lookup has to place the number in the United States or Canada.
+  Other countries share the +1 prefix and can cost far more.
+- The server, its tools and every business it returns carry the label `(demo)`. Phone numbers and
+  emails are left out of the search results, and the instructions tell Claude never to suggest
+  contacting or paying the real shop.
+- Businesses with the source `demo` are numbers of ours, for tests.
 
 ## How an order works
 
@@ -176,8 +250,7 @@ Production, followed by a redeploy:
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio Console home page |
 | `TWILIO_PHONE_NUMBER` | The number you bought, as `+16025550100` |
 
-Also set `TEST_PHONE` to your own mobile. Calls meant for real listings go there until
-`CONTACT_REAL_BUSINESSES` is `true`.
+Leave `CONTACT_REAL_BUSINESSES` unset to run as a demo.
 
 **Twilio.**
 
@@ -194,9 +267,6 @@ Also set `TEST_PHONE` to your own mobile. Calls meant for real listings go there
    allow dynamic client registration.
 3. Sign In / Providers, Email: turn off Confirm email. With it on, signup stops
    at an inbox instead of returning to Claude.
-4. Emails, SMTP Settings: set up a custom sender. Password reset needs it, because
-   Supabase's own sender only reaches members of the Supabase organization. Reset links
-   return to the host in the Site URL.
 
 **Claude.** Add `{PUBLIC_URL}/mcp` as a custom connector.
 

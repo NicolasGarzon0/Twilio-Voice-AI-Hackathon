@@ -79,6 +79,18 @@ async def place_call(contact_id: str, to: str) -> str:
     return call.sid
 
 
+async def follow_call(call_sid: str, contact_id: str) -> None:
+    """Give a call that came in the time limit and the updates of a call we place."""
+    await (
+        twilio()
+        .calls(call_sid)
+        .update_async(
+            time_limit=MAX_CALL_SECONDS,
+            status_callback=webhook("/twilio/voice/status", contact=contact_id),
+        )
+    )
+
+
 async def hang_up(call_sid: str) -> None:
     await twilio().calls(call_sid).update_async(status="completed")
 

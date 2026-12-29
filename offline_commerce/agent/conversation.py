@@ -103,6 +103,12 @@ that still works.
 - After accepting, wait until they confirm that they have the order. Ask if the customer needs
   an order number or anything else for pickup, then finish the call."""
 
+CALLBACK = """\
+They are calling you back, after you tried to reach them. What came of your last call: {earlier}
+Skip what they already told you. If nothing is missing, ask what has changed, and note only that.
+
+"""
+
 HURRY = """
 
 The call has taken over a minute. Skip what is not essential, and go to your last question."""
@@ -235,11 +241,19 @@ class CallAgent:
         # A long request is explained in the next turn instead.
         item = brief.item if len(brief.item) <= 80 else "something a customer needs"
         purpose = f"an order for {item}" if brief.order else f"a quote for {item}"
-        self.introduction = (
-            f"Hi, this is {BRAND}, an AI assistant calling for {brief.caller_name}. "
-            f"This call is being transcribed. Is this {brief.business}, and could you help with "
-            f"{purpose}?"
-        )
+        if brief.they_called:
+            self.introduction = (
+                f"Thank you for calling back. This is {BRAND}, an AI assistant calling for "
+                f"{brief.caller_name}. This call is being transcribed. To stop calls from us, "
+                f"press 1 at any time. We called {brief.business} about {purpose}. Can you help "
+                "with that now?"
+            )
+        else:
+            self.introduction = (
+                f"Hi, this is {BRAND}, an AI assistant calling for {brief.caller_name}. "
+                f"This call is being transcribed. Is this {brief.business}, and could you help "
+                f"with {purpose}?"
+            )
         digits = callback_number[-10:]
         spoken = ", ".join(" ".join(part) for part in (digits[:3], digits[3:6], digits[6:]))
         self.phone_number = f"You can reach us at {spoken}."
@@ -254,6 +268,9 @@ class CallAgent:
             self.not_yet = f"I have to check that with {brief.caller_name} first."
         else:
             task = QUOTE_TASK.format(caller_name=brief.caller_name)
+        if brief.they_called:
+            earlier = brief.earlier or "Nobody answered, or it was cut off."
+            task = CALLBACK.format(earlier=earlier) + task
         self.tools = [*TOOLS, ACCEPT_OFFER] if self.order else TOOLS
         self.system = SYSTEM.format(
             brand=BRAND,
@@ -291,6 +308,14 @@ class CallAgent:
     async def check_in(self) -> None:
         self._remember(STILL_THERE)
         await self.act(Say(STILL_THERE, last=True))
+
+    async def opt_out(self) -> None:
+        """They pressed 1. Written down as their words, so the review knows."""
+        self.record(Line("business", "(Pressed 1 to stop calls from us.)"))
+        done = "Done. We will not contact this number again."
+        self._remember(done)
+        await self.act(Say(done, last=True, interruptible=False))
+        await self.finish()
 
     async def finish(self) -> None:
         if self.introduced:

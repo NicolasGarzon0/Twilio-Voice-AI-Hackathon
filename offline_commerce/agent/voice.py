@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import httpx
 from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
+from starlette.datastructures import FormData
 from twilio.base.exceptions import TwilioException
 from twilio.twiml.voice_response import Connect, Gather, VoiceResponse
 
@@ -64,8 +65,16 @@ async def answer(request: Request, contact: str) -> Response:
     row = await store.get_contact(id=contact)
     if row is None or row["status"] == "finished":
         return hang_up()
+    return converse(row)
+
+
+def converse(row: dict) -> Response:
+    """Connect a call to the agent."""
+    they_called = bool(row["callback_of"])
     response = VoiceResponse()
-    connect = Connect(action=phone.webhook("/twilio/voice/relay-ended"))
+    # Twilio reports the end of calls we place. For others this is a second way to hear of it.
+    ended = {"contact": row["id"]} if they_called else {}
+    connect = Connect(action=phone.webhook("/twilio/voice/relay-ended", **ended))
     relay = connect.conversation_relay(
         url=phone.webhook("/twilio/relay").replace("http", "ws", 1),
         hints=",".join([row["business_name"].replace(",", " "), *HINTS]),
@@ -78,17 +87,23 @@ async def answer(request: Request, contact: str) -> Response:
         partial_prompts=True,
         ignore_backchannel=True,
         application_reconnect=True,
+        # They can press 1 to opt out.
+        dtmf_detection=they_called,
     )
-    relay.parameter(name="contact", value=contact)
+    relay.parameter(name="contact", value=row["id"])
     response.append(connect)
     return twiml(response)
 
 
 @router.post("/twilio/voice/relay-ended")
-async def relay_ended(request: Request) -> Response:
+async def relay_ended(request: Request, contact: str | None = None) -> Response:
     form = await phone.signed_form(request)
     if form.get("ErrorCode"):
         log.error("ConversationRelay %s: %s", form["ErrorCode"], form.get("ErrorMessage"))
+    if contact and (row := await store.get_contact(id=contact)):
+        # Only noted, as the caller waits for this answer. The review follows with the status,
+        # or when the person checks their request.
+        await mark_ended(row, "completed")
     return hang_up()
 
 
@@ -99,21 +114,26 @@ async def status(request: Request, contact: str) -> Response:
     row = await store.get_contact(id=contact)
     ending = form.get("CallStatus")
     if row and ending in (*NOT_CONNECTED, "canceled", "completed"):
-        changes = {}
-        if ending == "canceled":
-            changes["outcome"] = "cancelled"
-        elif ending != "completed":
-            changes["outcome"] = NOT_CONNECTED[ending]
-        elif row["status"] == "queued" and not row["outcome"]:
-            # Answered, but the conversation never started.
-            changes["outcome"] = "failed"
-        if "outcome" in changes:
-            changes["transcript_complete"] = True
-        if await store.update_contact(
-            contact, only_if=["queued", "active"], status="reviewing", ended_at=now(), **changes
-        ):
+        if await mark_ended(row, ending) or row["status"] == "reviewing":
             await review.finish(contact)
     return Response(status_code=204)
+
+
+async def mark_ended(row: dict, ending: str) -> bool:
+    """Hand a call over to the review, unless that was done before."""
+    changes = {}
+    if ending == "canceled":
+        changes["outcome"] = "cancelled"
+    elif ending != "completed":
+        changes["outcome"] = NOT_CONNECTED[ending]
+    elif row["status"] == "queued" and not row["outcome"]:
+        # Answered, but the conversation never started.
+        changes["outcome"] = "failed"
+    if "outcome" in changes:
+        changes["transcript_complete"] = True
+    return await store.update_contact(
+        row["id"], only_if=["queued", "active"], status="reviewing", ended_at=now(), **changes
+    )
 
 
 @router.post("/twilio/voice/machine")
@@ -132,9 +152,11 @@ async def machine(request: Request, contact: str) -> Response:
 
 @router.post("/twilio/voice/inbound")
 async def inbound(request: Request) -> Response:
-    """A business calls back the number it saw."""
+    """A business calls back the number it saw. If there is something to finish, the agent does."""
     form = await phone.signed_form(request)
     response = VoiceResponse()
+    if "Digits" not in form and (contact := await callback(form)):
+        return converse(contact)
     if form.get("Digits") == "1":
         await store.remember_number(form["From"], blocked_at=now())
         response.say("Done. We will not contact this number again. Goodbye.")
@@ -148,6 +170,22 @@ async def inbound(request: Request) -> Response:
         response.append(menu)
         response.say("Thank you. Goodbye.")
     return twiml(response)
+
+
+async def callback(form: FormData) -> dict | None:
+    """The contact opened for a business that calls back, if our last call left one to finish."""
+    contact_id = await store.request(
+        "POST", "/rpc/open_callback", json={"from_number": form.get("From", "")}
+    )
+    if not contact_id:
+        return None
+    await store.update_contact(contact_id, twilio_sid=form["CallSid"])
+    try:
+        await phone.follow_call(form["CallSid"], contact_id)
+    except (TwilioException, OSError, TimeoutError):
+        # The agent watches the time as well, so the call can go on.
+        log.exception("Could not follow a call that came in")
+    return await store.get_contact(id=contact_id)
 
 
 @router.websocket("/twilio/relay")
@@ -173,6 +211,9 @@ class Call:
     def __init__(self, websocket: WebSocket, contact: dict, so_far: list[Line]) -> None:
         self.websocket = websocket
         self.contact_id = contact["id"]
+        self.number = contact["to_number"]
+        self.is_rehearsal = contact["is_rehearsal"]
+        self.they_called = bool(contact["callback_of"])
         self.unsaved: asyncio.Queue[Line | None] = asyncio.Queue()
         self.agent = CallAgent(
             Brief.of(contact),
@@ -192,6 +233,8 @@ class Call:
     async def run(self) -> None:
         writer = asyncio.create_task(self.save_lines())
         silence = asyncio.create_task(self.watch_silence())
+        if self.they_called and not self.agent.introduced:
+            self.start_turn(self.agent.introduce())
         try:
             async for message in self.websocket.iter_text():
                 await self.handle(json.loads(message))
@@ -214,6 +257,12 @@ class Call:
             await self.stop_turn()
             self.speaking_until = time.monotonic()
             self.agent.interrupted(event.get("utteranceUntilInterrupt", ""))
+        elif kind == "dtmf" and event.get("digit") == "1" and self.they_called:
+            await self.stop_turn()
+            # In a rehearsal the number is ours, and blocking it would end the testing.
+            if not self.is_rehearsal:
+                await store.remember_number(self.number, blocked_at=now())
+            self.start_turn(self.agent.opt_out())
         elif kind == "prompt":
             self.last_heard = time.monotonic()
             words = event.get("voicePrompt", "").strip()

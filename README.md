@@ -70,14 +70,22 @@ next step.
 one file with no dependencies, and it can reach nothing but our own tools. Four of those are
 hidden from Claude, so only the person can press them:
 
-- `watch_request` returns the state and the transcript. The card calls it every two seconds.
+- `watch_request` returns the state and the transcript. The card calls it every two seconds during
+  a call. Between calls it slows down step by step to once a minute, but goes on until something is
+  ordered, so a retry or a shop that calls back shows up by itself. While the card is on screen, the
+  agent knows it can ask.
 - `hang_up_call` ends one call. The review still reads what was said.
 - `answer_question` replies to the agent during a call. The agent gets the `ask_customer` tool only
   while the card is open, at most twice per call, and waits 40 seconds before it moves on. It is not
   offered on an order call, whose terms are already approved.
 - `approve_order` places the order at the quoted price, with the same checks as `place_order`.
 
-The card also lists calls that wait for later, and shows each one when it starts.
+The card also lists calls that wait for later, shows each one when it starts, and folds away the
+calls that a later one replaced. What the shop asked the customer to do comes before the order
+button. The card tells Claude about every change, but Claude reads that only with the person's next
+message: an app
+[cannot start a turn by itself](https://claude.com/docs/connectors/building/mcp-apps/send-messages).
+So `live_card` and `card_is_open` tell Claude to leave the progress to the card.
 
 Apps that cannot show cards, such as Claude Code, use `get_request` as before.
 

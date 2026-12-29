@@ -8,6 +8,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from test_agent import (  # noqa: F401
     REVIEW,
+    VENDOR,
     ask,
     claude,
     contact_of,
@@ -17,6 +18,7 @@ from test_agent import (  # noqa: F401
     missed,
     on_the_phone,
     post,
+    results,
     say,
     shops,
     twilio,
@@ -31,8 +33,9 @@ QUESTION = (
 )
 
 
-async def watch(client, request):
-    result = await client.call_tool("watch_request", {"request_id": request["request_id"]})
+async def watch(client, request, **options):
+    arguments = {"request_id": request["request_id"], **options}
+    result = await client.call_tool("watch_request", arguments)
     return result.structured_content
 
 
@@ -308,3 +311,46 @@ async def test_the_card_shows_a_retry_and_then_its_call(server, connect, shops, 
         card = await watch(client, request)
         assert card["planned"] == []
         assert [call["status"] for call in card["calls"]] == ["finished", "queued"]
+
+
+async def test_a_shop_that_calls_back_can_put_a_question_on_the_card(
+    server, connect, shops, twilio, claude, db
+):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+        await make_due(db, server)
+        await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
+        card = await watch(client, request)
+        # Every call is over and none is planned, but the shop can still call back.
+        assert not card["is_over"] and card["planned"] == []
+        assert [call["is_replaced"] for call in card["calls"]] == [True, False]
+        assert card["calls"][1]["is_retry"]
+
+        await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA7")
+        follow = twilio.requests[-1][2]["StatusCallback"]
+        async with on_the_phone(contact_of({"Url": follow})) as line:
+            await listen(line)
+            await asyncio.sleep(0.5)  # Time to learn that the card is open.
+            claude.script = [("", QUESTION), "Vanilla is fine."]
+            await say(line, "We only have vanilla.")
+            await listen(line)
+            card = await watch(client, request)
+            newest = card["calls"][-1]
+            assert newest["they_called"] and newest["question"]["options"] == ["Yes", "No"]
+            question = {"question_id": newest["question"]["question_id"], "answer": "Yes"}
+            await client.call_tool("answer_question", question)
+            assert await listen(line) == "Vanilla is fine."
+        claude.script = [REVIEW]
+        await post(follow, CallStatus="completed")
+        card = await watch(client, request)
+        assert [call["is_replaced"] for call in card["calls"]] == [True, True, False]
+        assert card["calls"][-1]["can_order"] and not card["is_over"]
+
+
+async def test_only_a_card_on_screen_counts_as_open(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+        await watch(client, request, on_screen=False)
+        assert not (await results(client, request))["card_is_open"]
+        await watch(client, request)
+        assert (await results(client, request))["card_is_open"]

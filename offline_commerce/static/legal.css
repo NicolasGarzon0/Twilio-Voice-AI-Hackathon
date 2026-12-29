@@ -1,0 +1,50 @@
+@font-face {
+  font-family: "Gabarito";
+  src: url("/static/vendor/gabarito.woff2") format("woff2");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+body {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 4rem;
+  color: #06351d;
+  background: #ffffff;
+  font: 400 1.0625rem/1.55 "Gabarito", sans-serif;
+}
+
+a {
+  color: #0b6b34;
+}
+
+.brand a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: inherit;
+  font-size: 1.5rem;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+h1 {
+  margin: 2rem 0 0;
+  font-size: 2.5rem;
+  line-height: 1.1;
+}
+
+h2 {
+  margin: 2rem 0 0.5rem;
+  font-size: 1.375rem;
+}
+
+li {
+  margin-bottom: 0.5rem;
+}
+
+footer {
+  display: flex;
+  gap: 1.5rem;
+  margin-top: 3rem;
+}

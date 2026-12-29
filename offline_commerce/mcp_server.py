@@ -25,8 +25,10 @@ Verified listings rank higher. Say so when a listing is not verified: it may hav
 closed, moved or changed its name.
 """
 CONTACTING = """\
-To get prices, offer to contact the businesses the user picks. Agree on who to
-contact and what to ask, then call request_quotes, and get_request for results.
+To get prices, offer to contact the businesses the user picks. Ask for any missing
+details, date and budget, agree on who to contact and what to ask, then call
+request_quotes, and get_request for results. Compare the offers side by side, name the
+suggested one, and offer the next step of every call.
 To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
 directly, so tell them about any deposit. When is_rehearsal is true the call

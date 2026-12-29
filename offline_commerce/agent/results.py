@@ -1,0 +1,204 @@
+"""Compares what businesses offered, and says what to do after each call.
+
+The wording is for the person, so Claude and a results card can both show it as it is.
+"""
+
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from offline_commerce.agent.brief import dollars
+
+
+class Offer(BaseModel):
+    business: str
+    quote_id: UUID | None = Field(
+        description="For place_order. Null when the offer is not firm, so it cannot be ordered"
+    )
+    price: float | None
+    over_budget_by: float | None = Field(description="In dollars. Null when it fits, or no budget")
+    ready_by: str | None
+    meets_deadline: bool | None = Field(
+        description="Null when there is no deadline or it is unclear"
+    )
+    deposit: str | None
+    missing: list[str] = Field(description="What the business has not said yet")
+
+
+class Comparison(BaseModel):
+    offers: list[Offer]
+    suggested_quote_id: UUID | None = Field(description="The offer that fits best, if one does")
+    suggestion: str | None = Field(
+        description="Why that offer, or why none. Null until every call has finished"
+    )
+
+
+def business_of(contact: dict) -> str:
+    # The id is gone when a reload of the listings deleted the business.
+    return contact["business_id"] or contact["business_name"]
+
+
+def compare(request: dict, contacts: list[dict]) -> Comparison | None:
+    """The latest offer of each business. None without offers, or once something was ordered."""
+    latest: dict[str, dict] = {}
+    # Oldest first, so a later call to a business replaces what it said before.
+    for contact in contacts:
+        match contact["outcome"]:
+            case "ordered" | "unclear":
+                return None
+            case "quoted" | "changed" | "follow_up" if contact["quotes"]:
+                latest[business_of(contact)] = contact
+            case "unavailable" | "declined" | "wrong_number":
+                latest.pop(business_of(contact), None)
+    if not latest:
+        return None
+    offers = [offer_of(request, contact) for contact in latest.values()]
+    if any(contact["status"] != "finished" for contact in contacts):
+        return Comparison(offers=offers, suggested_quote_id=None, suggestion=None)
+    best, suggestion = suggest(offers, has_deadline=bool(request["needed_by"]))
+    return Comparison(
+        offers=offers, suggested_quote_id=best and best.quote_id, suggestion=suggestion
+    )
+
+
+def offer_of(request: dict, contact: dict) -> Offer:
+    quote, budget = contact["quotes"], request["budget"]
+    price = quote["price"]
+    firm = contact["outcome"] != "follow_up"
+    late_or_not = request["needed_by"] and quote["ready_by"] and quote["meets_deadline"] is None
+    missing = [
+        *(["a firm yes"] if not firm else []),
+        *(["the total price"] if price is None else []),
+        *(["when it would be ready"] if not quote["ready_by"] else []),
+        *(["whether it is ready in time"] if late_or_not else []),
+        *(["whether there is a deposit"] if not quote["deposit"] else []),
+        *quote["open_questions"],
+    ]
+    over = None not in (price, budget) and price > budget
+    return Offer(
+        business=contact["business_name"],
+        quote_id=quote["quote_id"] if firm else None,
+        price=price,
+        over_budget_by=round(price - budget, 2) if over else None,
+        ready_by=quote["ready_by"],
+        meets_deadline=quote["meets_deadline"],
+        deposit=quote["deposit"],
+        missing=missing,
+    )
+
+
+def suggest(offers: list[Offer], has_deadline: bool) -> tuple[Offer | None, str]:
+    firm = [offer for offer in offers if offer.quote_id]
+    if not firm:
+        return None, "Nobody has made a firm offer yet, so there is nothing to pick."
+    priced = [offer for offer in firm if offer.price is not None]
+    if not priced:
+        return None, "Nobody gave one total price, so there is no fair way to pick."
+    in_time = [offer for offer in priced if offer.meets_deadline is not False]
+    if not in_time:
+        return None, (
+            "Nobody can have it ready in time at a price they gave. Choose a later time, or ask "
+            "other businesses."
+        )
+
+    def rank(offer: Offer) -> tuple:
+        return has_deadline and not offer.meets_deadline, offer.price, len(offer.missing)
+
+    best = min(in_time, key=rank)
+    price = dollars(best.price)
+    if len(firm) == 1:
+        reason = f"the only offer that can be ordered now, at {price}."
+    elif has_deadline and best.meets_deadline:
+        reason = f"the lowest price that is ready in time, at {price}."
+    elif any(offer.price < best.price for offer in priced):
+        reason = f"the lowest price that may be ready in time, at {price}."
+    else:
+        reason = f"the lowest price, at {price}."
+    if best.over_budget_by:
+        reason += f" It is {dollars(best.over_budget_by)} over budget."
+    if best.missing:
+        reason += f" Still to check: {', '.join(best.missing)}."
+    return best, f"{best.business}: {reason}"
+
+
+def next_steps(contacts: list[dict]) -> list[str | None]:
+    """The next step after each call, only where a later call has not changed it."""
+    latest = {business_of(contact): contact for contact in contacts}
+    ordered = [contact for contact in contacts if contact["outcome"] in ("ordered", "unclear")]
+    current = ordered or list(latest.values())
+    return [
+        next_step(contact) if any(contact is one for one in current) else None
+        for contact in contacts
+    ]
+
+
+def next_step(contact: dict) -> str | None:
+    """What the person can do after a call. None while it is still going on."""
+    if contact["status"] != "finished":
+        return None
+    name, quote, order = contact["business_name"], contact["quotes"], contact["order"]
+    if order:
+        return after_order(name, contact["outcome"], quote, order)
+    match contact["outcome"]:
+        case "quoted":
+            return after_quote(name, quote)
+        case "follow_up":
+            return (
+                f"{name} has not said yes yet. Settle what it asked for, then have it called again."
+            )
+        case "unavailable":
+            return "Ask another business, or change the date or the details."
+        case "declined":
+            return f"Do not have {name} called again. Phone it yourself, or ask another business."
+        case "wrong_number":
+            return f"The number listed for {name} is wrong. Ask another business."
+        case "voicemail" | "no_answer":
+            return (
+                f"Nobody picked up at {name}. Try again later in the day, or ask another business."
+            )
+        case "cancelled":
+            return "This call was stopped. Say what to change before anyone is called again."
+        case _:
+            return f"The call to {name} did not go through. Try it again, or ask another business."
+
+
+def after_quote(name: str, quote: dict | None) -> str:
+    if quote and quote["meets_deadline"] is False:
+        return f"{name} would not be ready in time. Accept the later time, or ask another business."
+    if quote and quote["price"] is not None:
+        return f"If these terms work for you, order it at {dollars(quote['price'])}."
+    return f"{name} gave no single total. Decide the most you would pay to order it."
+
+
+def after_order(name: str, outcome: str | None, quote: dict | None, order: dict) -> str:
+    match outcome:
+        case "ordered":
+            return f"The order is placed. Pay {name} directly, including any deposit."
+        case "unclear":
+            return (
+                f"Ask {name} whether it has the order. Nothing else can be ordered for this "
+                "request until that is known."
+            )
+        case "changed":
+            approved, price = order["approved_price"], quote and quote["price"]
+            if price is not None and price != approved:
+                change = (
+                    f"The price is now {dollars(price)} instead of the {dollars(approved)} you "
+                    "approved."
+                )
+            else:
+                change = "The terms changed."
+            step = f"{change} Approve the new terms, or choose another offer."
+        case "unavailable":
+            step = f"{name} can no longer do it. Choose another offer, or ask another business."
+        case "declined":
+            step = f"{name} would not take the order. Phone it yourself, or choose another offer."
+        case "wrong_number":
+            step = "The call reached someone else. Choose another offer, or ask another business."
+        case "voicemail" | "no_answer":
+            step = f"Nobody picked up at {name}. Try the order again later in the day."
+        case "cancelled":
+            step = "The call was stopped. The quote can still be ordered."
+        case _:
+            step = "The call did not go through. Try the order again."
+    return f"Nothing was ordered. {step}"

@@ -52,8 +52,37 @@ class Review(BaseModel):
     price_details: str | None = Field(description="Ranges, fees, or what the price includes")
     ready_by: str | None = Field(description="When it would be ready, in their terms")
     conditions: str | None = Field(description="Deposits, minimums, pickup only and so on")
+    deposit: str | None = Field(
+        description=(
+            "Only the deposit, which belongs in conditions too. 'None' if they said there is "
+            "none, null if it did not come up"
+        )
+    )
+    meets_deadline: bool | None = Field(
+        description=(
+            "Whether it is ready by the time in the request. Null if the request has no time, or "
+            "it takes a guess"
+        )
+    )
+    open_questions: list[str] = Field(
+        description=(
+            "What the customer still has to find out before ordering, each in a few words, such as "
+            "'the delivery fee'. Leave out the price, ready time and deposit. Usually empty"
+        )
+    )
     do_not_contact: bool = Field(description="They asked not to be contacted again")
 
+
+# The part of a review that is saved as a quote.
+TERMS = {
+    "price",
+    "price_details",
+    "ready_by",
+    "conditions",
+    "deposit",
+    "meets_deadline",
+    "open_questions",
+}
 
 ORDER_PROMPT = """\
 An AI assistant called {business} to order something for a customer who had approved a quote.
@@ -145,7 +174,7 @@ async def finish(contact_id: str) -> None:
             prefer="resolution=merge-duplicates",
             json={
                 "contact_id": contact_id,
-                **review.model_dump(include={"price", "price_details", "ready_by", "conditions"}),
+                **review.model_dump(include=TERMS),
             },
         )
     # In a rehearsal the number is ours, so nothing said on it is a business's wish.

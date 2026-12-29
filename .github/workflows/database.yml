@@ -10,14 +10,18 @@ on:
   push:
     branches: [main]
     paths:
-      - supabase/migrations/**
-      - offline_commerce/ingest/**
+      - code/supabase/migrations/**
+      - code/offline_commerce/ingest/**
       - .github/workflows/database.yml
 
 concurrency: database
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    working-directory: code
 
 jobs:
   update:

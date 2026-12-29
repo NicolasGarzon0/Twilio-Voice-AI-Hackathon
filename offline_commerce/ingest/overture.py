@@ -110,7 +110,7 @@ def to_business(
         return None, "low confidence"
     if city is None:
         return None, "outside listed cities"
-    # The agent reaches businesses by call and text only.
+    # The agent reaches businesses by phone call only.
     if not phones:
         return None, "no phone"
     if is_stale(place, as_of):

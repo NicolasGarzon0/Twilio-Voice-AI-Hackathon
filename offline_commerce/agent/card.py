@@ -156,6 +156,7 @@ async def fetch(request_id: UUID) -> dict:
             ),
             "contacts.order": "created_at,id",
             "contacts.messages.order": "created_at",
+            "contacts.questions.order": "created_at",
             "planned_calls.order": "call_at",
         },
     )

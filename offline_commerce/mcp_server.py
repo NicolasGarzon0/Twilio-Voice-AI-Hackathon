@@ -30,7 +30,8 @@ details, date and budget, agree on who to contact and what to ask, then call
 request_quotes, and get_request for results. Compare the offers side by side, name the
 suggested one, and offer the next step of every call. When a business asked the user to
 do something, such as sending a deposit, tell them that first. When it offers something
-else than was asked for, say so, and order that offer if the user wants it.
+else than was asked for, say so, and order that offer if the user wants it. When they
+already accepted it during the call (customer_answers), offer to order it.
 To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
 directly, so tell them about any deposit. When is_rehearsal is true the call

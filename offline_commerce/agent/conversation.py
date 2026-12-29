@@ -51,7 +51,8 @@ What you hear is a phone transcription, and it gets numbers and days wrong. If a
 unclear, or a day or an amount does not fit, ask about it instead of guessing. Ask in different
 words and offer the likely meaning, because the same word can be misheard twice. A deposit of
 "0.5" is probably half, so ask "Do you mean half the price up front?" "Sale" or "cell" as a way
-to pay is probably Zelle.
+to pay is probably Zelle. Never say "by cell" back to them. Once they said yes to Zelle, it is
+Zelle, whatever you hear after that.
 
 Ask about the same detail twice at most. If it is still unclear, say you will let {caller_name}
 know to check it, and move on. Never settle on a name you cannot make sense of, even if they
@@ -170,6 +171,17 @@ TOPICS = {
     "when it is ready": r"\bready\b|what (time|day)",
 }
 STILL_THERE = "Hello, are you still there?"
+
+# The transcription hardly ever gets Zelle right, and the model tends to repeat what it wrote.
+# So the question is asked in fixed words.
+ASK_ZELLE = "Sorry, I want to get the payment right. Do you mean Zelle, the payment app?"
+LIKE_ZELLE = re.compile(
+    r"\b(by|via|with|through|using|take|accept) (cell?|sell?|sale|sail|zell?|zale)\b(?! ?phone)",
+    re.IGNORECASE,
+)
+MONEY = re.compile(
+    r"\bpa(y|id|yment)\b|deposit|\bhalf\b|\b0?\.5\b|up ?front|dollars|\$", re.IGNORECASE
+)
 
 TOOLS = [
     {
@@ -436,10 +448,33 @@ class CallAgent:
         """Respond to something that was noted."""
         if self.voicemail:
             await self.reach_voicemail()
+        elif self.introduced and self._misheard_zelle():
+            self._remember(ASK_ZELLE)
+            await self.act(Say(ASK_ZELLE, last=True))
         elif self.introduced or RECORDING.search(words):
             await self._think()
         else:
             await self.introduce()
+
+    def _misheard_zelle(self) -> bool:
+        """Whether they just named a way to pay that sounds like Zelle, and nobody said Zelle."""
+        said = [
+            (m["role"], " ".join(b["text"] for b in m["content"] if b.get("type") == "text"))
+            for m in self.messages
+            if isinstance(m["content"], list)
+        ]
+        if any("zelle" in text.lower() for _, text in said) or self._pressure()[1]:
+            return False
+        # Everything since we last spoke, as one answer can arrive in pieces.
+        latest, before = [], ""
+        for role, text in reversed(said):
+            if role == "assistant" and text:
+                before = text
+                break
+            latest.insert(0, text)
+        answer = " ".join(latest)
+        # "Reach me by cell" is not about paying.
+        return bool(LIKE_ZELLE.search(answer) and MONEY.search(f"{before} {answer}"))
 
     async def introduce(self) -> None:
         """Say who is calling. Fixed words, so the disclosure never depends on a model."""

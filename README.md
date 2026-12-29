@@ -123,7 +123,8 @@ message. Pressing 1 stops our calls in both cases.
   robocall rules (47 CFR 64.1200) cover AI voices and need prior consent for mobiles.
 - 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most. A call that
   places an order does not count against the twice.
-- 10 calls per person and 20 overall in 24 hours, which caps a day near $7.
+- 10 quotes per person in 24 hours. Retries, callbacks and orders do not count.
+- 20 calls overall in 24 hours, of any kind, which caps a day near $7.
 - A quote can be ordered for 7 days.
 - Pressing 1 when calling back, or asking during a call, blocks a number for good.
 

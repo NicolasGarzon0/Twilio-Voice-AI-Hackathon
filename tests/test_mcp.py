@@ -91,6 +91,28 @@ async def test_search_filters(server, connect, vendors):
             await names(client, city="Tucson")
 
 
+async def test_search_ranks_by_the_first_term_and_shows_a_name_once(server, connect, vendors, db):
+    db.execute(
+        """
+        insert into businesses
+          (source, source_id, name, category, category_terms, city_slug, lat, lon, confidence)
+        select 'demo', shops.id, shops.name, 'gong_shop', terms, slug, lat, lon, sure
+        from cities, (values
+          ('both', 'Gong Shop', 'gong shop kazoo shop', 0.9),
+          ('branch 1', 'Kazoo Den', 'kazoo shop', 0.9),
+          ('branch 2', 'KAZOO DEN', 'kazoo shop', 0.8)
+        ) as shops (id, name, terms, sure)
+        where slug = 'tempe-az'
+        """
+    )
+    async with claude(server, connect()) as client:
+        # Matching two later terms used to beat matching the first.
+        found = await names(client, terms=[CATEGORY, "gong shop", "kazoo shop"])
+        assert sorted(found[:2]) == ["Mesa Tuning", "Tempe Tuning"]
+        assert found[2:] == ["Gong Shop", "Kazoo Den"]
+        assert (await names(client, terms=["gong shop", CATEGORY]))[0] == "Gong Shop"
+
+
 async def test_search_uses_the_website_check(server, connect, vendors, db):
     db.execute(
         "update businesses set website_status = 'matched', verified_at = now()"

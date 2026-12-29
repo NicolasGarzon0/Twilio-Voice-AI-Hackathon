@@ -22,6 +22,7 @@ from offline_commerce.agent.tools import (
     OrderStarted,
     Quote,
     Said,
+    expiry,
     finish_stuck,
     place_order,
     tools,
@@ -33,7 +34,7 @@ PAGE = (Path(__file__).parent / "card.html").read_text()
 # Saying that someone is watching this often is enough. See store.WATCHING_SECONDS.
 WATCH_EVERY = timedelta(seconds=5)
 # close_stale_contacts gives up on a call after this long.
-STALE_AFTER = timedelta(minutes=10)
+STALE_AFTER = timedelta(minutes=6)
 OPEN = ("queued", "active")
 
 ONLY_THE_CARD = AppConfig(visibility=["app"])
@@ -116,7 +117,7 @@ async def fetch(request_id: UUID) -> dict:
             "select": (
                 "item,watched_at,contacts(id,business_name,is_rehearsal,status,outcome,summary,"
                 "created_at,ended_at,"
-                "quotes(quote_id:contact_id,price,price_details,ready_by,conditions),"
+                "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,created_at),"
                 "orders(approved_price,confirmation),"
                 "messages(speaker,body,created_at),"
                 "questions(question_id:id,body,options,answer,closed_at))"
@@ -145,7 +146,7 @@ def describe(call: dict, calls: list[dict]) -> LiveCall:
         ),
         lines=lines,
         question=waiting[0] if live and waiting else None,
-        quote=call["quotes"],
+        quote=call["quotes"] and {**call["quotes"], "expires_at": expiry(call["quotes"])},
         can_order=can_order(call, calls),
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
@@ -156,6 +157,8 @@ def describe(call: dict, calls: list[dict]) -> LiveCall:
 def can_order(call: dict, calls: list[dict]) -> bool:
     """Whether to offer the quote of this call. `open_order` has the last word."""
     if not call["quotes"] or call["outcome"] not in ("quoted", "changed"):
+        return False
+    if expiry(call["quotes"]) < datetime.now(UTC):
         return False
     if any(c["orders"] and c["status"] != "finished" for c in calls):
         return False

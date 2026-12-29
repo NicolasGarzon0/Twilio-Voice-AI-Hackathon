@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from offline_commerce.ingest.overture import (
+    mark_chains,
     save,
     select_businesses,
     to_business,
@@ -73,6 +74,27 @@ def test_skips_places_the_agent_cannot_use(changes, reason):
 def test_blank_websites_are_dropped():
     business, _ = to_business(place(websites=["", " "]), CITIES, TODAY)
     assert business.websites == []
+
+
+def test_every_branch_of_a_chain_is_marked():
+    def shop(name, category="tire_shop", brand=None):
+        changes = {"names": {"primary": name}, "brand": brand}
+        taxonomy = {"hierarchy": ["shopping", category]}
+        return to_business(place(**changes, taxonomy=taxonomy), CITIES, TODAY)[0]
+
+    rows = [
+        shop("Crumbl", brand={"names": {"primary": "Crumbl"}}),
+        shop("Crumbl - Tempe", "bakery"),
+        *[shop("Big Brand Tire")] * 6,
+        shop("Big Brand"),
+        shop("Big Brand Tire of Mesa"),
+        shop("Big Brand Tire Swings", "playground"),
+        *[shop("Dana's Tires")] * 3,
+    ]
+    marked = {row.name for row in mark_chains(rows) if row.is_chain}
+    assert marked == {
+        "Crumbl", "Crumbl - Tempe", "Big Brand Tire", "Big Brand", "Big Brand Tire of Mesa"
+    }  # fmt: skip
 
 
 def test_repeats_and_closed_twins_are_dropped():

@@ -207,3 +207,17 @@ def test_only_the_latest_call_to_a_business_has_a_next_step():
 )
 def test_the_next_step_fits_the_offer(ended, step):
     assert step in next_step(ended)
+
+
+def test_what_the_customer_already_agreed_to_is_said():
+    vanilla = contact("A", offered_instead="vanilla cake")
+    asked = "They only have vanilla. Is that fine?"
+    vanilla["questions"] = [
+        {"body": asked, "answer": "Vanilla is fine"},
+        {"body": "Any writing?", "answer": None},
+    ]
+    said = f'During the call you were asked "{asked}" and answered "Vanilla is fine".'
+    comparison = compare(FRIDAY, [vanilla])
+    assert said in comparison.suggestion and said in next_step(vanilla)
+    assert "Any writing?" not in next_step(vanilla)
+    assert "order it at $40" in next_step(vanilla)

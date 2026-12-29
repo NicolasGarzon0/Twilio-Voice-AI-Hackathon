@@ -208,6 +208,13 @@ async def test_the_agent_asks_and_passes_the_answer_on(server, connect, shops, t
             with pytest.raises(ToolError, match="moved on"):
                 await client.call_tool("answer_question", answer)
 
+        # The chat never saw the card, so the results say what was agreed there.
+        status = await client.call_tool("get_request", {"request_id": request["request_id"]})
+        [contact] = status.structured_content["contacts"]
+        assert contact["customer_answers"] == [
+            {"question": question["body"], "answer": answer["answer"]}
+        ]
+
 
 async def test_no_answer_never_leaves_the_shop_waiting(
     server, connect, shops, twilio, claude, monkeypatch

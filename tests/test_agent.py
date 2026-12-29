@@ -7,9 +7,10 @@ import subprocess
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -22,7 +23,7 @@ from twilio.request_validator import RequestValidator
 
 from offline_commerce.agent import conversation, phone, tools, voice
 from offline_commerce.agent.brief import spoken_date
-from offline_commerce.agent.conversation import MAX_QUESTIONS
+from offline_commerce.agent.conversation import ASK_ZELLE, MAX_QUESTIONS
 from offline_commerce.config import settings
 
 VENDOR, SECOND, LISTING, TEST_PHONE = (f"+1602555010{n}" for n in range(5, 9))
@@ -417,7 +418,7 @@ async def test_repeated_questions_are_limited(server, connect, shops, twilio, cl
         for n in range(MAX_QUESTIONS):
             question = f"How is the deposit paid, again {n}?"
             claude.script = [question]
-            await say(line, "By sale.")
+            await say(line, "By Selcita.")
             assert await listen(line) == question
             asked_twice = "asked about how to pay twice" in claude.requests[-1]["system"]
             assert asked_twice == (n >= 2)
@@ -596,19 +597,47 @@ async def test_requests_are_private_and_can_be_cancelled(server, connect, shops,
         assert contact["outcome"] == "cancelled"
 
 
-async def test_the_daily_limit(server, connect, shops, twilio, db):
+ADD_CALLS = """
+    insert into contacts
+      (request_id, business_id, business_name, to_number, is_rehearsal, status, outcome, created_at)
+    select r.id, null, %s, '+16025550199', true, 'finished', 'no_answer',
+      now() - interval '1 hour'
+    from requests r, generate_series(1, %s) where r.id = %s
+"""
+
+
+async def test_the_daily_limit(server, connect, shops, twilio, claude, db):
     async with mcp(server, connect()) as client:
-        request = await ask(client, shops["Vendor"])
-        db.execute(
-            """
-            insert into contacts
-              (request_id, business_name, to_number, is_rehearsal, status, outcome)
-            select %s, %s, %s, true, 'finished', 'no_answer' from generate_series(1, 9)
-            """,
-            [request["request_id"], "Vendor", VENDOR],
-        )
-        refused = await ask(client, shops["Second"])
-        assert "10 businesses in 24 hours" in refused["not_contacted"][0]["reason"]
+        request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        # Trying one shop again for the same quote is not another quote.
+        db.execute(ADD_CALLS, ["Vendor", 9, request["request_id"]])
+        other = await ask(client, shops["Second"])
+        assert not other["not_contacted"]
+        await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
+
+        for n in range(8):
+            db.execute(ADD_CALLS, [f"Shop {n}", 1, request["request_id"]])
+        # Leaves room under the limit for everyone, which counts every call.
+        db.execute("delete from contacts where business_name = 'Vendor' and outcome = 'no_answer'")
+        [refused] = (await ask(client, shops["Vendor"]))["not_contacted"]
+        assert "10 quotes in the last 24 hours" in refused["reason"]
+        zone = ZoneInfo("America/Phoenix")
+        free_at = datetime.now(zone) + timedelta(hours=23)
+        assert f"on {free_at:%A}." in refused["reason"]
+
+        # What was asked for before the limit still goes on: the next try, and an order.
+        calls = len(twilio.sent("Calls"))
+        await make_due(db, server)
+        assert len(twilio.sent("Calls")) == calls + 1
+        assert (await order(client, contact))["business"] == "Vendor"
+
+
+async def test_the_limit_for_everyone_counts_every_call(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        db.execute(ADD_CALLS, ["Vendor", 19, request["request_id"]])
+        with pytest.raises(ToolError, match="limit for today"):
+            await order(client, contact)
 
 
 async def test_only_twilio_can_use_the_webhooks(server):
@@ -1394,3 +1423,32 @@ async def test_the_agent_remembers_what_a_shop_said(server, connect, shops, twil
             assert "Maria" not in claude.requests[-1]["system"]
             claude.script = [REVIEW]
             await post(call["StatusCallback"], CallStatus="completed")
+
+
+@pytest.mark.parametrize(
+    ("said", "asks"),
+    [
+        ("It will be ready at 10. And then 10 0.5 by cell to this number.", True),
+        ("Half up front, by sale.", True),
+        ("We take sell for the deposit.", True),
+        ("The deposit is $20 by Zelle, not by cell.", False),
+        ("It is $40, and you can reach me by cell phone.", False),
+        ("We have a sale, so it is half price.", False),
+        ("Text me by cell.", False),
+    ],
+)
+async def test_a_misheard_zelle_is_asked_about(server, connect, shops, twilio, claude, said, asks):
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+        async with on_the_phone(contact_of(twilio.sent("Calls")[-1])) as line:
+            await say(line, "Hello.")
+            await listen(line)
+            claude.script = ["Thank you."]
+            await say(line, said)
+            first = await listen(line)
+            assert first == (ASK_ZELLE if asks else "Thank you.")
+            if asks:
+                # Once is enough, whatever the transcription makes of the answer.
+                await say(line, "Yes, pay by cell.")
+                assert await listen(line) == "Thank you."
+                assert ASK_ZELLE in json.dumps(claude.requests[-1]["messages"])

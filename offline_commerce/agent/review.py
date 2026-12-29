@@ -36,7 +36,8 @@ use what the business confirmed or corrected over anything earlier.
 Write a share of the price as a share, such as "Half up front". The transcription can write a
 half as 0.5, which is never 50 cents. Never round an amount. When a detail stayed unclear, say
 so and quote it. A name that makes no sense is unclear even if the business said yes to it. Say
-what it may mean, such as Zelle for "sale" or "cell", and that the customer should check.
+what it may mean, such as Zelle for "sale" or "cell", and that the customer should check. But when
+the assistant asked if they mean Zelle and they said yes, it is Zelle. Write that, with no doubt.
 Leave a field null when the business did not say it, and never estimate a price.
 
 {number}
@@ -151,7 +152,8 @@ business agreed to those. Write a share of the price as a share, such as "Half u
 transcription can write a half as 0.5, which is never 50 cents. Never round an amount. When a
 detail stayed unclear, say so and quote it. A name that makes no sense is unclear even if the
 business said yes to it. Say what it may mean, such as Zelle for "sale" or "cell", and that the
-customer should check. Leave a field null when it did not come up.
+customer should check. But when the assistant asked if they mean Zelle and they said yes, it is
+Zelle. Write that, with no doubt. Leave a field null when it did not come up.
 
 {number}"""
 

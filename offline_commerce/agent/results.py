@@ -49,6 +49,16 @@ class Comparison(BaseModel):
     )
 
 
+def answered(contact: dict) -> str:
+    """What the person already told the business through the agent, to follow another sentence."""
+    said = [
+        f'you were asked "{q["body"]}" and answered "{q["answer"]}"'
+        for q in contact.get("questions") or []
+        if q["answer"]
+    ]
+    return f" During the call {', and '.join(said)}." if said else ""
+
+
 def business_of(contact: dict) -> str:
     # The id is gone when a reload of the listings deleted the business.
     return contact["business_id"] or contact["business_name"]
@@ -72,6 +82,8 @@ def compare(request: dict, contacts: list[dict]) -> Comparison | None:
     if any(contact["status"] != "finished" for contact in contacts):
         return Comparison(offers=offers, suggested_quote_id=None, suggestion=None)
     best, suggestion = suggest(offers, has_deadline=bool(request["needed_by"]))
+    if best:
+        suggestion += answered(list(latest.values())[offers.index(best)])
     return Comparison(
         offers=offers, suggested_quote_id=best and best.quote_id, suggestion=suggestion
     )
@@ -220,7 +232,8 @@ def after_quote(name: str, contact: dict) -> str:
     if not quote:
         return f"{name} gave no single total. Decide the most you would pay to order it."
     instead = quote.get("offered_instead")
-    offer = f"{name} offers {instead} instead of what you asked for. " if instead else ""
+    offer = f"{name} offers {instead} instead of what you asked for." if instead else ""
+    offer = f"{offer}{answered(contact)} ".lstrip()
     if quote["meets_deadline"] is False:
         return (
             f"{offer}{name} would not be ready in time. Accept the later time, or ask another "

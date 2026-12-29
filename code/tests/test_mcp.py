@@ -179,7 +179,7 @@ def test_people_cannot_read_each_others_profiles(server, connect, db):
     assert len(response.json()) == 1
 
 
-async def test_a_bakery_search_starts_with_the_made_up_bakery(server, connect, db):
+async def test_a_bakery_search_starts_with_the_made_up_bakery(server, connect, db, vendors):
     # A checked real bakery in the middle of Tempe is the hardest to beat.
     db.execute(
         """

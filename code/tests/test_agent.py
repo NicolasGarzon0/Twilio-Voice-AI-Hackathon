@@ -826,7 +826,8 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
         placed = (await results(client, request))["contacts"][-1]
         assert placed["outcome"] == "ordered"
         assert placed["order"] == {
-            "approved_price": 40, "cancelled_at": None, "confirmation": "Order 12, under Dana"
+            "approved_price": 40, "cancelled_at": None, "confirmation": "Order 12, under Dana",
+            "ready_by": "Friday",
         }  # fmt: skip
         with pytest.raises(ToolError, match="already ordered"):
             await order(client, other)

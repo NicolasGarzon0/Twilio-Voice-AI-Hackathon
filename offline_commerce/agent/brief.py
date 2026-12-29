@@ -2,12 +2,21 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 BRAND = "Ringaround"
+# Every metro so far is in Arizona, which has no daylight saving time.
+LOCAL_TIME = timezone(timedelta(hours=-7))
 
 
 def dollars(amount: float) -> str:
     return f"${amount:,.2f}".removesuffix(".00")
+
+
+def spoken_date(moment: datetime) -> str:
+    """Such as Monday, December 28, 2026, in the businesses' time zone."""
+    local = moment.astimezone(LOCAL_TIME)
+    return f"{local:%A, %B} {local.day}, {local.year}"
 
 
 @dataclass(frozen=True)

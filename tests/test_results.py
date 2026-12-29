@@ -1,5 +1,7 @@
 """Comparing offers and saying what to do next. Plain functions, so no calls are needed."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from offline_commerce.agent.results import compare, next_step, next_steps
@@ -17,6 +19,7 @@ def contact(business, outcome="quoted", order=None, status="finished", **quote):
         "deposit": "None",
         "meets_deadline": True,
         "open_questions": [],
+        "created_at": datetime.now(UTC).isoformat(),
     }
     has_quote = outcome in ("quoted", "follow_up", "changed", "ordered")
     return {
@@ -99,7 +102,7 @@ def test_the_suggestion_says_what_is_wrong_with_it():
     [
         (contact("A", meets_deadline=False), "Nobody can have it ready in time"),
         (contact("A", price=None, price_details="$30 to $50"), "Nobody gave one total price"),
-        (contact("A", "follow_up"), "Nobody has made a firm offer"),
+        (contact("A", "follow_up"), "Nobody has made an offer that can be ordered"),
     ],
 )
 def test_no_suggestion_without_a_good_offer(offer, why):
@@ -160,6 +163,16 @@ def test_every_ending_has_a_next_step():
         if outcome not in ("ordered", "unclear"):
             assert "Nothing was ordered" in step, outcome
     assert next_step(contact("A", None, status="active")) is None
+
+
+def test_an_expired_offer_cannot_be_picked_or_ordered():
+    long_ago = (datetime.now(UTC) - timedelta(days=8)).isoformat()
+    old = contact("Old", price=20, created_at=long_ago)
+    comparison = compare(FRIDAY, [old, contact("New")])
+    assert comparison.offers[0].quote_id is None
+    assert comparison.offers[0].missing == ["a new quote, because this one expired"]
+    assert suggested(comparison) == "New"
+    assert next_step(old) == "This quote expired. Have Old called again for a new one."
 
 
 def test_only_the_latest_call_to_a_business_has_a_next_step():

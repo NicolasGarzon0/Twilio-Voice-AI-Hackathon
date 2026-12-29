@@ -13,7 +13,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import astuple, dataclass, fields
+from dataclasses import astuple, dataclass, fields, replace
 from datetime import date, timedelta
 
 import psycopg
@@ -43,6 +43,8 @@ US_PHONE = re.compile(r"\+1[2-9]\d{9}")
 NEARBY_DEGREES = 0.003
 # A number on more listings than this is a call center, not a shop.
 MAX_LISTINGS_PER_PHONE = 30
+# A name with this many listings in one metro is a chain, whatever the source says.
+CHAIN_LISTINGS = 6
 
 
 @dataclass(frozen=True)
@@ -140,6 +142,44 @@ def same_shop(a: Business, name: str, lat: float, lon: float) -> bool:
     return near and same_name(a.name, name)
 
 
+def trunk(name: str) -> str:
+    """A name without its branch: "Crumbl" for "Crumbl - Tempe"."""
+    return " ".join(re.findall(r"\w+", re.sub(r"['’]", "", name.split(" - ")[0].lower())))
+
+
+def beginnings(name: str) -> list[str]:
+    """Shorter names it starts with: "big brand" and "big" for "big brand tire"."""
+    parts = name.split()
+    return [" ".join(parts[:count]) for count in range(1, len(parts))]
+
+
+def mark_chains(rows: list[Business]) -> list[Business]:
+    """Mark every branch of a chain. The source gives a brand to only some of them."""
+    listings = Counter(trunk(row.name) for row in rows)
+    chains = {trunk(row.name) for row in rows if row.is_chain}
+    chains |= {name for name, count in listings.items() if count >= CHAIN_LISTINGS}
+    chains.discard("")
+    # Branches also go by a longer name, or by the start of a big chain's, in the same
+    # line of business.
+    known = {(row.category, trunk(row.name)) for row in rows if trunk(row.name) in chains}
+    starts = {
+        (category, start)
+        for category, name in known
+        if listings[name] >= CHAIN_LISTINGS
+        for start in beginnings(name)
+    }
+
+    def is_chain(row: Business) -> bool:
+        name = trunk(row.name)
+        return (
+            name in chains
+            or (row.category, name) in starts
+            or any((row.category, start) in known for start in beginnings(name))
+        )
+
+    return [replace(row, is_chain=row.is_chain or is_chain(row)) for row in rows]
+
+
 def select_businesses(
     places: Iterable[dict], city_by_name: dict[tuple[str, str], str], as_of: date
 ) -> tuple[list[Business], Counter[str]]:
@@ -178,7 +218,7 @@ def select_businesses(
         for phone in business.phones:
             kept_by_phone[phone].append(business)
     outcomes["loaded"] = len(kept)
-    return kept, outcomes
+    return mark_chains(kept), outcomes
 
 
 def open_bucket() -> fs.S3FileSystem:

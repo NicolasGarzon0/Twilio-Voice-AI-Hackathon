@@ -1,12 +1,22 @@
 """What the agent knows about a request, and the rules it always follows."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 BRAND = "Ringaround"
+# Every metro so far is in Arizona, which has no daylight saving time.
+LOCAL_TIME = timezone(timedelta(hours=-7))
 
 
 def dollars(amount: float) -> str:
     return f"${amount:,.2f}".removesuffix(".00")
+
+
+def spoken_date(moment: datetime) -> str:
+    """Such as Monday, December 28, 2026, in the businesses' time zone."""
+    local = moment.astimezone(LOCAL_TIME)
+    return f"{local:%A, %B} {local.day}, {local.year}"
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,9 @@ class Brief:
     item: str
     details: str | None = None
     needed_by: str | None = None
+    budget: float | None = None
+    # What the customer said any answer is fine for.
+    left_open: Sequence[str] = ()
     # Set when this call places an order. Otherwise it asks for a quote.
     order: Order | None = None
     # True when the business called us, with what came of our last call to it.
@@ -68,6 +81,12 @@ class Brief:
             ("Wants", self.item),
             ("Needed by", self.needed_by),
             ("Details", self.details),
+            ("Anything is fine for", ", ".join(self.left_open)),
+            # The price of an order is already approved, so the budget would only raise it.
+            (
+                "Budget, only if they ask",
+                None if self.order or self.budget is None else f"up to {dollars(self.budget)}",
+            ),
         )
 
 

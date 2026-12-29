@@ -772,6 +772,21 @@ async def test_planned_calls_can_be_cancelled(server, connect, shops, twilio, db
         assert "ConversationRelay" not in back.text
 
 
+async def test_deleting_an_account_ends_its_retries_and_callbacks(
+    server, connect, shops, twilio, db
+):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+    db.execute(
+        "delete from auth.users where id = (select user_id from requests where id = %s)",
+        [request["request_id"]],
+    )
+    await make_due(db, server)
+    assert len(twilio.sent("Calls")) == 1
+    back = await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA9")
+    assert "ConversationRelay" not in back.text
+
+
 async def test_a_planned_call_that_is_no_longer_allowed(server, connect, shops, twilio, db):
     async with mcp(server, connect()) as client:
         request = await missed(client, twilio, shops["Vendor"])

@@ -46,6 +46,19 @@ revoke all on public.planned_calls from anon, authenticated;
 grant select on public.planned_calls to authenticated;
 grant select, insert, update, delete on public.planned_calls to service_role;
 
+-- Deleting an account drops its planned calls, next to what erase_request does.
+create function public.erase_planned_calls() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  delete from public.planned_calls p where p.request_id = old.id;
+  return new;
+end;
+$$;
+revoke execute on function public.erase_planned_calls() from public, anon, authenticated;
+create trigger requests_erase_planned_calls before update of user_id on public.requests
+  for each row when (old.user_id is not null and new.user_id is null)
+  execute function public.erase_planned_calls();
+
 -- The first good moment to call a business from a given time on. We have no opening hours, so
 -- 10 AM to 8 PM stands in for them. Null where we never call.
 create function public.next_call_time(for_business uuid, earliest timestamptz)
@@ -246,6 +259,8 @@ begin
   end if;
 
   select c.* into earlier from public.contacts c
+  -- Nobody waits for the answer once the account is deleted.
+  join public.requests r on r.id = c.request_id and r.user_id is not null
   left join public.orders o on o.contact_id = c.id
   where c.to_number = from_number
     and c.created_at > now() - interval '7 days'

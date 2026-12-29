@@ -16,13 +16,15 @@ turned on too.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Web service | `offline_commerce/app.py` | Serves the MCP server at `/mcp` and the account pages |
+| Web service | `offline_commerce/app.py` | Serves the MCP server at `/mcp` and the pages |
 | MCP tools | `offline_commerce/mcp_server.py` | What Claude can call |
-| Account pages | `offline_commerce/static/` | Sign up, choose a metro, approve Claude |
+| Pages | `offline_commerce/static/` | Homepage, privacy policy, and signing up, resetting a password or approving Claude |
+| Account deletion | `offline_commerce/account.py` | Deletes an account after the password is typed again |
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
 | Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `place_order`, `cancel_request` |
+| Later calls | `offline_commerce/agent/later.py` | Retries, and calls that wait for opening hours |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
 Supabase Auth is the OAuth server. Claude registers itself, Supabase sends the
@@ -57,6 +59,21 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
 
 The agent never pays or gives payment details. The person pays the business directly.
 
+## Calls that happen later
+
+- **Missed calls.** When nobody answers, or voicemail does, `plan_retry` plans one more try an
+  hour later, or 5 minutes later in a rehearsal. Someone who picks up and hangs up is left alone.
+- **Closed businesses.** Outside 8 AM to 8 PM their time, `plan_if_closed` plans the call for the
+  next morning at 10, as we have no opening hours. A retry stays between 10 AM and 8 PM too.
+- **What makes the call.** A job in the database (`pg_cron`) runs every minute. When something
+  is due it posts to `/calls/due`, and the call goes through the same limits as any other. A
+  call that is 3 hours late is dropped.
+
+When a business calls our number back, `open_callback` looks for a call of the last 7 days to
+that number with something left to finish. If there is one, the agent answers and finishes the
+quote, or the order while its next try is still planned. Otherwise the caller hears a short
+message. Pressing 1 stops our calls in both cases.
+
 ### Rules it enforces
 
 - Real businesses are called only on numbers Twilio identifies as landlines, because US
@@ -64,6 +81,13 @@ The agent never pays or gives payment details. The person pays the business dire
 - 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most.
 - 10 calls per person and 20 overall in 24 hours, which caps a day near $7.
 - Pressing 1 when calling back, or asking during a call, blocks a number for good.
+
+## Deleting an account
+
+The database erases a person's requests, transcripts, quotes and orders as part of deleting
+the user (`erase_request` in the migrations). A bare contact row stays, because the daily
+limits count those rows. If you add a table or column with something personal about a
+contact or request, empty it in that function too.
 
 ## Run it locally
 
@@ -124,6 +148,9 @@ Also set `TEST_PHONE` to your own mobile. Calls meant for real listings go there
    allow dynamic client registration.
 3. Sign In / Providers, Email: turn off Confirm email. With it on, signup stops
    at an inbox instead of returning to Claude.
+4. Emails, SMTP Settings: set up a custom sender. Password reset needs it, because
+   Supabase's own sender only reaches members of the Supabase organization. Reset links
+   return to the host in the Site URL.
 
 **Claude.** Add `{PUBLIC_URL}/mcp` as a custom connector.
 
@@ -148,3 +175,8 @@ closure on two checks in a row are deleted. `rejected_listings` remembers them f
 days so the next load does not bring them back. It covers bakeries, dessert shops,
 florists and gift shops so far. To add a category, extend `CATEGORIES`. To see the
 verdicts without saving them, run it with `--dry-run`.
+
+## License
+
+[MIT](LICENSE). The typeface and the Supabase client in `offline_commerce/static/vendor`
+keep their own licenses, next to them.

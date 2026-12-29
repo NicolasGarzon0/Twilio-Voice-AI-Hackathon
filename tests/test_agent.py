@@ -191,7 +191,12 @@ def mcp(server, token):
 async def ask(client, *business_ids, **arguments):
     result = await client.call_tool(
         "request_quotes",
-        {"business_ids": list(business_ids), "item": "a tuned xylophone", **arguments},
+        {
+            "business_ids": list(business_ids),
+            "item": "a tuned xylophone",
+            "user_left_open": ["details", "date", "budget"],
+            **arguments,
+        },
     )
     return result.structured_content
 
@@ -249,6 +254,9 @@ REVIEW = {
     "price_details": None,
     "ready_by": "Friday",
     "conditions": "Cash only",
+    "deposit": None,
+    "meets_deadline": None,
+    "open_questions": [],
     "do_not_contact": False,
 }
 
@@ -301,6 +309,82 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
     assert f"Today is {today}." in spoken["system"]
     assert f"called Vendor on {today}" in json.dumps(claude.requests[-1]["messages"])
     assert spoken["messages"][0]["role"] == "user"
+
+
+async def test_missing_details_are_asked_for_before_calling(
+    server, connect, shops, twilio, claude, db
+):
+    async with mcp(server, connect()) as client:
+        with pytest.raises(ToolError) as refused:
+            await ask(client, shops["Vendor"], user_left_open=[])
+        for question in ("size, quantity", "when they need it", "the most they want to pay"):
+            assert question in str(refused.value)
+        with pytest.raises(ToolError) as refused:
+            await ask(
+                client, shops["Vendor"], details="Large", needed_by="Friday", user_left_open=[]
+            )
+        assert "the most they" in str(refused.value) and "when they" not in str(refused.value)
+        assert twilio.sent("Calls") == []
+
+        # A detail the user does not care about is told to the business, not asked again.
+        await ask(
+            client,
+            shops["Vendor"],
+            details="Large",
+            budget=50,
+            user_left_open=["the color", "any date", "no budget limit"],
+        )
+    async with on_the_phone(contact_of(twilio.sent("Calls")[0])) as line:
+        await say(line, "Hello.")
+        await listen(line)
+        claude.script = ["What would it cost?"]
+        await say(line, "Yes.")
+        await listen(line)
+    system = claude.requests[0]["system"]
+    assert "Anything is fine for: the color, any date\n" in system
+    assert "Budget, only if they ask: up to $50" in system
+
+
+async def test_quotes_come_back_compared(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        request = await ask(
+            client,
+            shops["Vendor"],
+            shops["Second"],
+            needed_by="Friday",
+            budget=50,
+            user_left_open=["details"],
+        )
+        terms = {
+            VENDOR: {"price": 60, "meets_deadline": True, "deposit": "Half up front"},
+            SECOND: {"price": 30, "meets_deadline": False, "open_questions": ["delivery fee"]},
+        }
+        for call in twilio.sent("Calls"):
+            async with on_the_phone(contact_of(call)) as line:
+                await say(line, "Hello.")
+                await listen(line)
+            claude.script = [{**REVIEW, **terms[call["To"]]}]
+            await post(call["StatusCallback"], CallStatus="completed")
+        status = await results(client, request)
+        offers = {offer["business"]: offer for offer in status["comparison"]["offers"]}
+        assert offers["Vendor"]["over_budget_by"] == 10
+        assert offers["Vendor"]["deposit"] == "Half up front"
+        assert offers["Second"]["missing"] == ["whether there is a deposit", "delivery fee"]
+        assert status["comparison"]["suggested_quote_id"] == offers["Vendor"]["quote_id"]
+        steps = {contact["business"]: contact["next_step"] for contact in status["contacts"]}
+        assert "$60" in steps["Vendor"] and "not be ready in time" in steps["Second"]
+
+        # The business is not told the budget when the price was already approved.
+        vendor = next(c for c in status["contacts"] if c["business"] == "Vendor")
+        await order(client, vendor, 60)
+        claude.requests.clear()
+        claude.script = ["Dana wants to order."]
+        async with on_the_phone(contact_of(twilio.sent("Calls")[-1])) as line:
+            await say(line, "Hello.")
+            await listen(line)
+            await say(line, "Yes.")
+            await listen(line)
+        assert "Budget" not in claude.requests[0]["system"]
 
 
 async def test_an_interruption_rewrites_what_was_said(server, connect, shops, twilio, claude, db):

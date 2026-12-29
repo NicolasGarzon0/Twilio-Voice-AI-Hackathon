@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from twilio.base.exceptions import TwilioException
 
 from offline_commerce import database
-from offline_commerce.agent import phone, store
+from offline_commerce.agent import phone, results, store
 from offline_commerce.agent.tools import (
     CARD,
     OrderStarted,
@@ -62,10 +62,12 @@ class LiveCall(BaseModel):
     can_order: bool
     approved_price: float | None = Field(description="Set when this call places an order")
     confirmation: str | None
+    next_step: str | None
 
 
 class LiveRequest(BaseModel):
     item: str
+    suggestion: str | None = Field(description="Which offer fits best, when there are several")
     calls: list[LiveCall]
 
 
@@ -100,7 +102,15 @@ async def watch_request(request_id: UUID) -> LiveRequest:
                 json={"watched_at": store.now()},
             )
     calls = request["contacts"]
-    return LiveRequest(item=request["item"], calls=[describe(call, calls) for call in calls])
+    comparison = results.compare(request, calls)
+    return LiveRequest(
+        item=request["item"],
+        suggestion=comparison.suggestion if comparison and len(comparison.offers) > 1 else None,
+        calls=[
+            describe(call, calls, step)
+            for call, step in zip(calls, results.next_steps(calls), strict=True)
+        ],
+    )
 
 
 def at(timestamp: str) -> datetime:
@@ -115,10 +125,11 @@ async def fetch(request_id: UUID) -> dict:
         params={
             "id": f"eq.{request_id}",
             "select": (
-                "item,watched_at,contacts(id,business_name,is_rehearsal,status,outcome,summary,"
+                "item,needed_by,budget,watched_at,contacts(id,business_id,business_name,is_rehearsal,status,outcome,summary,"
                 "created_at,ended_at,"
-                "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,created_at),"
-                "orders(approved_price,confirmation),"
+                "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,"
+                "deposit,meets_deadline,open_questions,created_at),"
+                "order:orders(approved_price,confirmation),"
                 "messages(speaker,body,created_at),"
                 "questions(question_id:id,body,options,answer,closed_at))"
             ),
@@ -131,10 +142,10 @@ async def fetch(request_id: UUID) -> dict:
     return rows[0]
 
 
-def describe(call: dict, calls: list[dict]) -> LiveCall:
+def describe(call: dict, calls: list[dict], next_step: str | None) -> LiveCall:
     live = call["status"] == "active"
     lines = call["messages"]
-    order = call["orders"] or {}
+    order = call["order"] or {}
     waiting = [q for q in call["questions"] if not q["closed_at"] and q["answer"] is None]
     return LiveCall(
         contact_id=call["id"],
@@ -150,6 +161,7 @@ def describe(call: dict, calls: list[dict]) -> LiveCall:
         can_order=can_order(call, calls),
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
+        next_step=next_step,
         **{key: call[key] for key in ("is_rehearsal", "status", "outcome", "summary")},
     )
 
@@ -160,14 +172,14 @@ def can_order(call: dict, calls: list[dict]) -> bool:
         return False
     if expiry(call["quotes"]) < datetime.now(UTC):
         return False
-    if any(c["orders"] and c["status"] != "finished" for c in calls):
+    if any(c["order"] and c["status"] != "finished" for c in calls):
         return False
     if any(c["outcome"] in ("ordered", "unclear") for c in calls):
         return False
     # A later call to the same shop can replace or withdraw this offer.
     later = calls[calls.index(call) + 1 :]
     return not any(
-        c["business_name"] == call["business_name"]
+        results.business_of(c) == results.business_of(call)
         and c["outcome"] in ("quoted", "changed", "unavailable", "declined")
         for c in later
     )

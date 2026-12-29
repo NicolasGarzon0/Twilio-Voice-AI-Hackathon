@@ -44,6 +44,11 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
 4. When the call ends, `review.py` has a stronger model read the transcript and save the
    quote. `get_request` returns it.
 
+`request_quotes` refuses to call until the details, date and budget are given or the person said
+any answer is fine, because nobody may be there to answer during the call. `results.py` compares the
+offers in plain code: ready in time first, then the lowest price. It also gives every ending a
+next step.
+
 ### The live call card
 
 `request_quotes` and `place_order` open a card in Claude, built as an

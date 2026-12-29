@@ -54,7 +54,7 @@ async def get_contact(**match: str) -> dict | None:
         "/contacts",
         params={
             "select": (
-                "*,requests(caller_name,item,details,needed_by),"
+                "*,requests(caller_name,item,details,needed_by,budget,left_open),"
                 "orders(approved_price,customer_phone,accepted_at,"
                 "quotes(price_details,ready_by,conditions))"
             ),

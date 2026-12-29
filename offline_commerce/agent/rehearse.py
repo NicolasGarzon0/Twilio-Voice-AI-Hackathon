@@ -47,7 +47,7 @@ async def main() -> None:
                 over = True
 
     agent = CallAgent(
-        Brief(args.business, args.caller, args.item, args.details, args.needed_by, order),
+        Brief(args.business, args.caller, args.item, args.details, args.needed_by, order=order),
         callback_number="+16025550100",
         act=act,
         record=lambda line: None,

@@ -34,6 +34,7 @@
       h1 { font-size: 16px; font-weight: 600; text-wrap: balance; }
       h2 { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
       .caption { color: var(--faint); font-size: 12px; }
+      .soft { color: var(--soft); }
       .problem { color: var(--alarm); }
 
       .call { display: grid; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--line); }
@@ -66,6 +67,7 @@
 
       .price { font-size: 24px; font-weight: 600; line-height: 1.2; }
       dl { display: grid; grid-template-columns: 88px 1fr; gap: 4px 8px; margin-top: 8px; }
+      dl + .next, p + .next { margin-top: 8px; }
       dt { color: var(--faint); }
       dd { overflow-wrap: anywhere; }
 
@@ -91,6 +93,7 @@
   </head>
   <body>
     <h1 id="title">Starting the calls</h1>
+    <p id="suggestion" class="soft" hidden></p>
     <main id="calls"></main>
     <div id="after" class="row" hidden></div>
     <p id="notice" class="caption" role="status"></p>
@@ -254,6 +257,7 @@
       function render() {
         if (!request) return;
         draw($("title"), request.item, () => [words(request.item)]);
+        draw($("suggestion"), request.suggestion, () => (request.suggestion ? [request.suggestion] : []));
         request.calls.forEach(renderCall);
         renderAfter();
       }
@@ -293,7 +297,7 @@
         ]);
 
         draw(parts.question, call.question, () => (call.question ? questionParts(call.question, id) : []));
-        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome], () => resultParts(call));
+        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome, call.next_step], () => resultParts(call));
 
         const shownLines = me.open ? call.lines : live ? call.lines.slice(-4) : [];
         draw(parts.said, [shownLines, call.lines.length, me.open], () => lineParts(call, shownLines, me));
@@ -335,6 +339,7 @@
         const facts = [
           ["Price notes", quote?.price_details],
           ["Ready", quote?.ready_by],
+          ["Deposit", quote?.deposit],
           ["Conditions", quote?.conditions],
           ["Confirmation", call.confirmation],
         ].filter(([, value]) => value);
@@ -342,6 +347,8 @@
           quote && quote.price !== null && make("p", { className: "price" }, dollars(quote.price)),
           call.summary && make("p", {}, call.summary),
           facts.length > 0 && make("dl", {}, ...facts.flatMap(([name, value]) => [make("dt", {}, name), make("dd", {}, value)])),
+          // An offer already has its next step as a button.
+          call.next_step && !call.can_order && make("p", { className: "soft next" }, call.next_step),
         ].filter(Boolean);
       }
 

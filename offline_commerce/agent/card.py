@@ -1,0 +1,231 @@
+"""The live call card inside Claude: its page, and the tools that only the page calls.
+
+The page is an MCP App. Claude shows it beside a tool's result, in a sandbox that can reach
+nothing but this server's tools, and it asks `watch_request` for news every two seconds.
+"""
+
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+from fastmcp.apps import AppConfig
+from fastmcp.exceptions import ToolError
+from pydantic import BaseModel, Field
+from twilio.base.exceptions import TwilioException
+
+from offline_commerce import database
+from offline_commerce.agent import phone, store
+from offline_commerce.agent.tools import (
+    CARD,
+    OrderStarted,
+    Quote,
+    Said,
+    finish_stuck,
+    place_order,
+    tools,
+)
+
+log = logging.getLogger(__name__)
+PAGE = (Path(__file__).parent / "card.html").read_text()
+
+# Saying that someone is watching this often is enough. See store.WATCHING_SECONDS.
+WATCH_EVERY = timedelta(seconds=5)
+# close_stale_contacts gives up on a call after this long.
+STALE_AFTER = timedelta(minutes=10)
+OPEN = ("queued", "active")
+
+ONLY_THE_CARD = AppConfig(visibility=["app"])
+READS = {"readOnlyHint": True, "openWorldHint": False}
+ACTS = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
+
+
+class Question(BaseModel):
+    question_id: UUID
+    body: str
+    options: list[str]
+
+
+class LiveCall(BaseModel):
+    contact_id: UUID
+    business: str
+    is_rehearsal: bool
+    status: str
+    outcome: str | None
+    summary: str | None
+    seconds: int | None = Field(description="Since the first words, while the call is live")
+    lines: list[Said]
+    question: Question | None
+    quote: Quote | None
+    can_order: bool
+    approved_price: float | None = Field(description="Set when this call places an order")
+    confirmation: str | None
+
+
+class LiveRequest(BaseModel):
+    item: str
+    calls: list[LiveCall]
+
+
+@tools.resource(
+    CARD,
+    name="Live call card",
+    description="Shows calls as they happen",
+    app=AppConfig(prefers_border=True),
+)
+def page() -> str:
+    return PAGE
+
+
+@tools.tool(app=ONLY_THE_CARD, annotations=READS)
+async def watch_request(request_id: UUID) -> LiveRequest:
+    """For the live call card: everything it shows about a request, as of now."""
+    request = await fetch(request_id)
+    calls = request["contacts"]
+    now = datetime.now(UTC)
+    if any(c["status"] in OPEN and at(c["created_at"]) < now - STALE_AFTER for c in calls):
+        await store.request("POST", "/rpc/close_stale_contacts")
+        request = await fetch(request_id)
+    elif await finish_stuck(calls):
+        request = await fetch(request_id)
+    elif any(c["status"] in OPEN for c in calls):
+        seen = request["watched_at"]
+        if seen is None or at(seen) < now - WATCH_EVERY:
+            await store.request(
+                "PATCH",
+                "/requests",
+                params={"id": f"eq.{request_id}"},
+                json={"watched_at": store.now()},
+            )
+    calls = request["contacts"]
+    return LiveRequest(item=request["item"], calls=[describe(call, calls) for call in calls])
+
+
+def at(timestamp: str) -> datetime:
+    return datetime.fromisoformat(timestamp)
+
+
+async def fetch(request_id: UUID) -> dict:
+    # With the user's own token, so nobody can watch another person's calls.
+    rows = await database.request(
+        "GET",
+        "/requests",
+        params={
+            "id": f"eq.{request_id}",
+            "select": (
+                "item,watched_at,contacts(id,business_name,is_rehearsal,status,outcome,summary,"
+                "created_at,ended_at,"
+                "quotes(quote_id:contact_id,price,price_details,ready_by,conditions),"
+                "orders(approved_price,confirmation),"
+                "messages(speaker,body,created_at),"
+                "questions(question_id:id,body,options,answer,closed_at))"
+            ),
+            "contacts.order": "created_at,id",
+            "contacts.messages.order": "created_at",
+        },
+    )
+    if not rows:
+        raise ToolError("No such request.")
+    return rows[0]
+
+
+def describe(call: dict, calls: list[dict]) -> LiveCall:
+    live = call["status"] == "active"
+    lines = call["messages"]
+    order = call["orders"] or {}
+    waiting = [q for q in call["questions"] if not q["closed_at"] and q["answer"] is None]
+    return LiveCall(
+        contact_id=call["id"],
+        business=call["business_name"],
+        seconds=(
+            max(0, int((datetime.now(UTC) - at(lines[0]["created_at"])).total_seconds()))
+            if live and lines
+            else None
+        ),
+        lines=lines,
+        question=waiting[0] if live and waiting else None,
+        quote=call["quotes"],
+        can_order=can_order(call, calls),
+        approved_price=order.get("approved_price"),
+        confirmation=order.get("confirmation"),
+        **{key: call[key] for key in ("is_rehearsal", "status", "outcome", "summary")},
+    )
+
+
+def can_order(call: dict, calls: list[dict]) -> bool:
+    """Whether to offer the quote of this call. `open_order` has the last word."""
+    if not call["quotes"] or call["outcome"] not in ("quoted", "changed"):
+        return False
+    if any(c["orders"] and c["status"] != "finished" for c in calls):
+        return False
+    if any(c["outcome"] in ("ordered", "unclear") for c in calls):
+        return False
+    # A later call to the same shop can replace or withdraw this offer.
+    later = calls[calls.index(call) + 1 :]
+    return not any(
+        c["business_name"] == call["business_name"]
+        and c["outcome"] in ("quoted", "changed", "unavailable", "declined")
+        for c in later
+    )
+
+
+@tools.tool(app=ONLY_THE_CARD, annotations=ACTS)
+async def hang_up_call(contact_id: UUID) -> str:
+    """For the live call card: end one call. What the business already said is kept."""
+    rows = await database.request(
+        "GET", "/contacts", params={"id": f"eq.{contact_id}", "select": "status,twilio_sid"}
+    )
+    if not rows:
+        raise ToolError("No such call.")
+    [call] = rows
+    if call["status"] not in OPEN:
+        return "The call is already over."
+    # A call that is still ringing has nothing to review.
+    await store.update_contact(
+        str(contact_id),
+        only_if=["queued"],
+        status="finished",
+        outcome="cancelled",
+        ended_at=store.now(),
+    )
+    if call["twilio_sid"]:
+        try:
+            await phone.hang_up(call["twilio_sid"])
+        except (TwilioException, OSError, TimeoutError) as error:
+            log.exception("Could not hang up call %s", call["twilio_sid"])
+            raise ToolError("Could not hang up. Try again.") from error
+    return "Hanging up."
+
+
+@tools.tool(app=ONLY_THE_CARD, annotations=ACTS)
+async def answer_question(
+    question_id: UUID, answer: Annotated[str, Field(min_length=1, max_length=300)]
+) -> str:
+    """For the live call card: the user's answer to what the agent asked during a call."""
+    mine = await database.request(
+        "GET", "/questions", params={"id": f"eq.{question_id}", "select": "id"}
+    )
+    if not mine:
+        raise ToolError("No such question.")
+    if not answer.strip():
+        raise ToolError("Write an answer first.")
+    if not await store.answer_question(str(question_id), answer.strip()):
+        raise ToolError("The call has moved on, so this answer was not used.")
+    return "Sent."
+
+
+@tools.tool(app=ONLY_THE_CARD, annotations=ACTS)
+async def approve_order(
+    quote_id: UUID,
+    approved_price: Annotated[float, Field(ge=0, le=100_000)],
+    share_phone: bool = False,
+) -> OrderStarted:
+    """For the live call card: the user pressed the button that approves this exact quote."""
+    number = None
+    if share_phone:
+        [profile] = await database.request(
+            "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "phone"}
+        )
+        number = profile["phone"]
+    return await place_order(quote_id, approved_price, number)

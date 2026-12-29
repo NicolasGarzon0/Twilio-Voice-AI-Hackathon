@@ -7,9 +7,11 @@ decides what to say and when.
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Coroutine
 from dataclasses import replace
+from itertools import pairwise
 
 import httpx
 from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
@@ -18,7 +20,7 @@ from twilio.base.exceptions import TwilioException
 from twilio.twiml.voice_response import Connect, Gather, VoiceResponse
 
 from offline_commerce.agent import phone, review, store
-from offline_commerce.agent.brief import BRAND, Brief
+from offline_commerce.agent.brief import BRAND, Brief, EarlierCall
 from offline_commerce.agent.conversation import (
     AcceptOffer,
     Action,
@@ -27,6 +29,7 @@ from offline_commerce.agent.conversation import (
     HangUp,
     PressKeys,
     Say,
+    Voicemail,
     Wait,
 )
 from offline_commerce.agent.store import Line, now
@@ -48,13 +51,40 @@ PAUSE = 1
 LONGEST_PAUSE_WAIT = 8
 # How often to check whether the customer has that card open.
 WATCH_SECONDS = 8
+# People pause in the middle of a sentence. How long to wait for the rest of one.
+REST_OF_SENTENCE = 1.5
+# A greeting can pause too. Normally Twilio hears the tone, and this is for when it does not.
+GREETING_PAUSE = 6
+# How long to listen for that tone. Twilio gives up after 30 seconds.
+TONE_SECONDS = 45
 # Twilio does not say when it finished speaking, so this estimates it.
 CHARACTERS_PER_SECOND = 14
+# A digit is one character, but takes as long to say as a word.
+CHARACTERS_PER_DIGIT = 5
 
 # Words the speech recognition got wrong on real calls, or is likely to.
 HINTS = ("Zelle", "Venmo", "Cash App", "PayPal", "Apple Pay", "deposit", "half up front")
 
 NOT_CONNECTED = {"busy": "no_answer", "no-answer": "no_answer", "failed": "failed"}
+
+
+def without_repeats(words: str) -> str:
+    """Undo a transcription that starts over each time it grows, as in "It is it is ready"."""
+    said = words.split()
+    plain = [re.sub(r"\W", "", word).casefold() for word in said]
+    if len(said) < 4 or plain[0] == plain[1]:
+        return words
+    starts = [n for n in range(len(said) - 1) if plain[n : n + 2] == plain[:2]]
+    last = plain[starts[-1] :]
+    for start, end in pairwise(starts):
+        if plain[start:end] != last[: end - start]:
+            return words
+    return " ".join(said[starts[-1] :])
+
+
+def unfinished(words: str) -> bool:
+    """Whether someone stopped in the middle of a sentence. Short answers come without a stop."""
+    return len(words.split()) > 2 and words[-1] not in ".?!"
 
 
 def twiml(response: VoiceResponse) -> Response:
@@ -95,6 +125,8 @@ def converse(row: dict) -> Response:
         # Unfinished speech shows that a long recording is still talking.
         partial_prompts=True,
         ignore_backchannel=True,
+        # The highest setting stops the agent for a cough or a noise.
+        interrupt_sensitivity="medium",
         application_reconnect=True,
         # They can press 1 to opt out.
         dtmf_detection=they_called,
@@ -149,7 +181,13 @@ async def mark_ended(row: dict, ending: str) -> bool:
 async def machine(request: Request, contact: str) -> Response:
     """Twilio's guess at who answered. Only certain signs count, as phone menus look alike."""
     form = await phone.signed_form(request)
-    if form.get("AnsweredBy") in ("machine_end_beep", "fax") and await store.update_contact(
+    heard = form.get("AnsweredBy")
+    if heard == "machine_end_beep" and await store.update_contact(
+        contact, only_if=["active"], outcome="voicemail"
+    ):
+        # The live call sees this and leaves its message.
+        return Response(status_code=204)
+    if heard in ("machine_end_beep", "fax") and await store.update_contact(
         contact, only_if=["queued", "active"], outcome="voicemail"
     ):
         try:
@@ -211,13 +249,22 @@ async def relay(websocket: WebSocket) -> None:
     ):
         await websocket.send_json({"type": "end"})
         return
-    await Call(websocket, contact, await store.get_lines(contact["id"])).run()
+    so_far, earlier = await asyncio.gather(
+        store.get_lines(contact["id"]), store.get_earlier(contact)
+    )
+    await Call(websocket, contact, so_far, earlier).run()
 
 
 class Call:
     """One live call: hears Twilio's events, and speaks for the agent."""
 
-    def __init__(self, websocket: WebSocket, contact: dict, so_far: list[Line]) -> None:
+    def __init__(
+        self,
+        websocket: WebSocket,
+        contact: dict,
+        so_far: list[Line],
+        earlier: list[EarlierCall],
+    ) -> None:
         self.websocket = websocket
         self.contact_id = contact["id"]
         self.number = contact["to_number"]
@@ -226,7 +273,7 @@ class Call:
         self.request_id = contact["request_id"]
         self.unsaved: asyncio.Queue[Line | None] = asyncio.Queue()
         self.agent = CallAgent(
-            Brief.of(contact),
+            Brief.of(contact, earlier),
             callback_number=settings.twilio_phone_number,
             act=self.act,
             # A copy, because an interruption rewrites the line.
@@ -236,6 +283,11 @@ class Call:
         self.turn: asyncio.Task | None = None
         self.question: asyncio.Task | None = None
         self.mid_speech = False
+        # Whether this turn said or did anything yet.
+        self.turn_began = False
+        # They said something that has no response yet, as they may not be done.
+        self.owes_response = False
+        self.tone_heard = False
         self.ending = False
         self.checked_in = False
         self.patience = FIRST_WORDS
@@ -247,6 +299,7 @@ class Call:
         if self.they_called and not self.agent.introduced:
             self.start_turn(self.agent.introduce())
         customer = asyncio.create_task(self.watch_customer())
+        tone = asyncio.create_task(self.listen_for_tone())
         try:
             async for message in self.websocket.iter_text():
                 await self.handle(json.loads(message))
@@ -255,12 +308,15 @@ class Call:
         finally:
             silence.cancel()
             customer.cancel()
+            tone.cancel()
             if self.question:
                 self.question.cancel()
                 await asyncio.wait({self.question})
             await self.stop_turn(hung_up=True)
             self.unsaved.put_nowait(None)
             await writer
+            if self.agent.conversing:
+                await store.forget_voicemail(self.contact_id)
             await store.update_contact(self.contact_id, transcript_complete=True)
 
     async def handle(self, event: dict) -> None:
@@ -282,12 +338,27 @@ class Call:
         elif kind == "prompt":
             self.last_heard = time.monotonic()
             words = event.get("voicePrompt", "").strip()
-            if event.get("last", True) and words:
-                await self.stop_turn()
-                self.checked_in = False
-                self.start_turn(self.agent.hear(words))
+            if not words:
+                return
+            talking = self.agent.introduced and not self.agent.voicemail
+            if not event.get("last", True):
+                if talking and self.turn and not self.turn.done() and not self.turn_began:
+                    # They went on before we said anything, so hear them out.
+                    await self.stop_turn()
+                    self.owes_response = True
+                return
+            await self.stop_turn()
+            self.checked_in = False
+            words = without_repeats(words)
+            # Right away, as the turn can be stopped before it starts.
+            self.agent.note(words)
+            if talking and unfinished(words):
+                self.owes_response = True
+            else:
+                self.start_turn(self.agent.answer(words))
 
     def start_turn(self, work: Coroutine) -> None:
+        self.turn_began = self.owes_response = False
         self.turn = asyncio.create_task(self.take_turn(work))
 
     async def take_turn(self, work: Coroutine) -> None:
@@ -306,12 +377,14 @@ class Call:
             await self.act(Say("", last=True))
 
     async def act(self, action: Action) -> None:
+        self.turn_began = True
         match action:
             case Say(text, last, interruptible):
                 self.mid_speech = not last
                 self.patience = ANSWER_PATIENCE if self.agent.asking else PATIENCE
                 started = max(self.speaking_until, time.monotonic())
-                self.speaking_until = started + len(text) / CHARACTERS_PER_SECOND
+                length = len(text) + sum(map(str.isdigit, text)) * (CHARACTERS_PER_DIGIT - 1)
+                self.speaking_until = started + length / CHARACTERS_PER_SECOND
                 await self.websocket.send_json(
                     {"type": "text", "token": text, "last": last, "interruptible": interruptible}
                 )
@@ -321,6 +394,8 @@ class Call:
                 await self.websocket.send_json({"type": "sendDigits", "digits": digits})
             case Wait():
                 self.patience = HOLD_PATIENCE
+            case Voicemail():
+                pass  # `watch_silence` waits for the greeting to end.
             case AskCustomer(question, options):
                 self.question = asyncio.create_task(self.ask_customer(question, options))
             case AcceptOffer():
@@ -336,11 +411,24 @@ class Call:
             if self.turn and not self.turn.done():
                 await asyncio.wait({self.turn})
                 continue
+            if self.tone_heard:
+                self.tone_heard = False
+                self.start_turn(self.leave_message())
+                continue
             quiet_since = max(self.last_heard, self.speaking_until)
-            left = quiet_since + self.patience - time.monotonic()
+            patience = self.patience
+            if self.owes_response:
+                patience = REST_OF_SENTENCE
+            elif self.agent.voicemail:
+                patience = GREETING_PAUSE
+            left = quiet_since + patience - time.monotonic()
             if left > 0:
                 # Briefly, as the patience can change meanwhile.
-                await asyncio.sleep(min(left, 1))
+                await asyncio.sleep(min(left, 0.3))
+            elif self.owes_response:
+                self.start_turn(self.agent.respond())
+            elif self.agent.voicemail:
+                self.start_turn(self.leave_message())
             elif not self.agent.introduced:
                 self.start_turn(self.agent.introduce())
             elif self.agent.asking and self.checked_in:
@@ -350,6 +438,29 @@ class Call:
                 self.start_turn(self.agent.check_in())
             else:
                 self.start_turn(self.agent.finish())
+
+    async def leave_message(self) -> None:
+        # Known for sure now, so nothing has to read the greeting to find out.
+        try:
+            await store.update_contact(self.contact_id, only_if=["active"], outcome="voicemail")
+        except httpx.HTTPError:
+            log.exception("Could not note the voicemail of contact %s", self.contact_id)
+        await self.agent.leave_message()
+
+    async def listen_for_tone(self) -> None:
+        """Wait for Twilio to report the tone of a voicemail greeting. See `machine`."""
+        give_up = time.monotonic() + TONE_SECONDS
+        while not self.they_called and not self.ending and time.monotonic() < give_up:
+            await asyncio.sleep(1)
+            if self.agent.conversing:
+                return
+            try:
+                contact = await store.get_contact(id=self.contact_id)
+            except httpx.HTTPError:
+                continue
+            if contact and contact["outcome"] == "voicemail":
+                self.tone_heard = not self.agent.conversing and not self.ending
+                return
 
     async def watch_customer(self) -> None:
         """Keep track of whether the customer could answer a question."""

@@ -27,21 +27,59 @@ class Order:
     price_details: str | None = None
     ready_by: str | None = None
     conditions: str | None = None
+    # What the business offers when it is not what the customer first asked for.
+    offered_instead: str | None = None
+    customer_steps: Sequence[str] = ()
     customer_phone: str | None = None
 
     @property
     def terms(self) -> str:
         return labelled(
+            ("Item, instead of what was first asked for", self.offered_instead),
             ("Total price", dollars(self.approved_price)),
             ("About the price", self.price_details),
             ("Ready", self.ready_by),
             ("Conditions", self.conditions),
+            ("What the customer does next, as they asked", "; ".join(self.customer_steps)),
             ("Customer's phone, if they ask for one", self.customer_phone),
         )
 
 
 def labelled(*pairs: tuple[str, str | None]) -> str:
     return "\n".join(f"{label}: {value}" for label, value in pairs if value)
+
+
+@dataclass(frozen=True)
+class EarlierCall:
+    """What a business already told this customer."""
+
+    when: datetime
+    item: str
+    outcome: str | None = None
+    summary: str | None = None
+    quote: dict | None = None
+    confirmation: str | None = None
+    # Every word, only for the last call. "business: ..." and "agent: ..."
+    transcript: str | None = None
+
+    def __str__(self) -> str:
+        quote = self.quote or {}
+        price = quote.get("price")
+        moment = self.when.astimezone(LOCAL_TIME)
+        return f"Call on {spoken_date(self.when)} at {moment:%-I:%M %p}\n" + labelled(
+            ("We asked for", self.item),
+            ("Result", self.outcome),
+            ("Summary", self.summary),
+            ("They offered instead", quote.get("offered_instead")),
+            ("Price", None if price is None else dollars(price)),
+            ("About the price", quote.get("price_details")),
+            ("Ready", quote.get("ready_by")),
+            ("Deposit", quote.get("deposit")),
+            ("Conditions", quote.get("conditions")),
+            ("They asked the customer to", "; ".join(quote.get("customer_steps") or [])),
+            ("Order confirmation", self.confirmation),
+            ("Every word", self.transcript and f"\n{self.transcript}"),
+        )
 
 
 @dataclass(frozen=True)
@@ -56,12 +94,13 @@ class Brief:
     left_open: Sequence[str] = ()
     # Set when this call places an order. Otherwise it asks for a quote.
     order: Order | None = None
-    # True when the business called us, with what came of our last call to it.
+    # True when the business called us.
     they_called: bool = False
-    earlier: str | None = None
+    # What this business told this customer before, oldest first.
+    earlier: Sequence[EarlierCall] = ()
 
     @classmethod
-    def of(cls, contact: dict) -> "Brief":
+    def of(cls, contact: dict, earlier: Sequence[EarlierCall] = ()) -> "Brief":
         order = None
         if row := contact["orders"]:
             order = Order(
@@ -71,16 +110,23 @@ class Brief:
             business=contact["business_name"],
             order=order,
             they_called=bool(contact["callback_of"]),
-            earlier=contact.get("earlier"),
+            earlier=earlier,
             **contact["requests"],
         )
 
     @property
+    def wanted(self) -> str:
+        """The item this call is about."""
+        return (self.order and self.order.offered_instead) or self.item
+
+    @property
     def request(self) -> str:
+        changed = self.wanted != self.item
         return labelled(
-            ("Wants", self.item),
+            ("Wants", self.wanted),
+            ("First asked for, before accepting that instead", self.item if changed else None),
             ("Needed by", self.needed_by),
-            ("Details", self.details),
+            ("Details of what they first asked for" if changed else "Details", self.details),
             ("Anything is fine for", ", ".join(self.left_open)),
             # The price of an order is already approved, so the budget would only raise it.
             (

@@ -99,6 +99,17 @@ class Quote(BaseModel):
     price_details: str | None
     ready_by: str | None
     conditions: str | None
+    offered_instead: str | None = Field(
+        default=None,
+        description="What they offer when it is not what the user asked for. Point this out",
+    )
+    customer_steps: list[str] = Field(
+        default=[],
+        description=(
+            "What the business asked the user to do, in order, such as sending a deposit. Tell "
+            "the user these as their next steps. The user does them, never you"
+        ),
+    )
     expires_at: datetime = Field(description="After this it cannot be ordered")
 
 
@@ -229,6 +240,10 @@ async def request_quotes(
     item, when they need it, and their budget. Then show which businesses you will contact and
     what you will ask, and get a yes. If a business could not be contacted, say why and offer its
     phone number or another business.
+
+    If a business already offered something at a price, even something else than was asked for,
+    and the user wants that, do not ask it again: use place_order with that quote. The agent
+    remembers what a business told this user on earlier calls.
 
     It only collects quotes. To buy, use place_order afterwards. Calls take a few minutes and
     carry on by themselves. Use get_request for the results. A business that is closed is
@@ -485,7 +500,8 @@ async def fetch(request_id: UUID) -> dict:
                 "item,needed_by,budget,watched_at,contacts(id,business_id,is_rehearsal,status,outcome,summary,"
                 "twilio_sid,ended_at,business_name,"
                 "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,"
-                "deposit,meets_deadline,open_questions,created_at),"
+                "deposit,meets_deadline,open_questions,created_at,"
+                "offered_instead,customer_steps),"
                 "order:orders(approved_price,confirmation),"
                 "callback_of,messages(speaker,body,created_at)),"
                 "planned_calls(business_name,is_rehearsal,call_at,retry_of,quote_id,closed_at,"

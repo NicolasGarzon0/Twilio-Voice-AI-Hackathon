@@ -47,6 +47,17 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
 4. When the call ends, `review.py` has a stronger model read the transcript and save the
    quote. `get_request` returns it.
 
+- **Memory.** `store.get_earlier` finds what the business told this customer in the last 30 days, on
+  any request. The agent starts from that instead of asking again, and the review reads it too.
+- **Other offers.** When a business offers something else than was asked for, that is a quote too,
+  with `offered_instead` set. Ordering it orders that.
+- **What the business asks for.** `customer_steps` holds what the customer has to do, such as sending
+  a deposit. It comes first in the next step. The agent never does these.
+- **Listening.** Nothing is said until a sentence is finished. If the business goes on before the
+  agent has spoken, that response is dropped.
+- **Voicemail.** The agent waits for the tone, then leaves a fixed message. Twilio reports the tone,
+  and six quiet seconds count as one when it does not.
+
 `request_quotes` refuses to call until the details, date and budget are given or the person said
 any answer is fine, because nobody may be there to answer during the call. `results.py` compares the
 offers in plain code: ready in time first, then the lowest price. It also gives every ending a

@@ -14,6 +14,7 @@ from offline_commerce.agent.conversation import (
     HangUp,
     PressKeys,
     Say,
+    Voicemail,
     Wait,
 )
 
@@ -40,6 +41,9 @@ async def main() -> None:
                 print(f"[presses {digits}]")
             case Wait():
                 print("[waits]")
+            case Voicemail():
+                print("[waits for the tone]")
+                await agent.leave_message()
             case AcceptOffer():
                 print("[accepts the offer]")
             case HangUp():

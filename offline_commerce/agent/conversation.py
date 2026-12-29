@@ -26,7 +26,13 @@ from offline_commerce.agent.store import Line
 
 log = logging.getLogger(__name__)
 
+# Calls should take about 90 seconds. People hang up on an AI that keeps asking.
+HURRY_SECONDS = 70
 WRAP_UP_SECONDS = 190
+# Turns that ask something, not counting the fixed words. After these the call is ended.
+MAX_QUESTIONS = 6
+# How often one detail may be asked about, the first time included.
+MAX_REPEATS = 2
 
 SYSTEM = """\
 You are an AI assistant from {brand}, on a live phone call with {business}. You are calling
@@ -51,8 +57,13 @@ Ask about the same detail twice at most. If it is still unclear, say you will le
 know to check it, and move on. Never settle on a name you cannot make sense of, even if they
 say yes to it.
 
+Keep the call under 90 seconds. Never ask for something they already said, and only ask what
+{caller_name} needs to decide. Do not ask about design, size, order deadlines or changes unless
+the request mentions them.
+
 How to speak:
 - One or two short sentences per turn. Plain spoken words, with no lists or symbols.
+- Do not repeat an answer back as you go, or thank them for each one.
 - Your introduction, that you are an AI assistant calling for {caller_name}, is spoken for
   you before your first words. If someone new picks up, introduce yourself again.
 - Never round an amount: half of $65 is $32.50. Never add "this" or "next" to a day.
@@ -67,8 +78,10 @@ When it is not a person talking to you:
 {rules}"""
 
 QUOTE_TASK = """\
-Find out whether they can do this, the total price, when it would be ready, and any
-conditions such as a deposit. Ask one thing at a time and skip what they already told you.
+Get the answers in two questions, and leave out what they already told you:
+1. Say what {caller_name} needs and for when, and ask if they can do it and what the total would
+   be with tax.
+2. Ask when it would be ready, and if they need a deposit, how it is paid.
 
 Before you finish, repeat what you will tell {caller_name} in one short sentence: the price,
 the day and time it would be ready, and the deposit or other conditions. Ask if you have it
@@ -94,7 +107,31 @@ that still works.
 - After accepting, wait until they confirm that they have the order. Ask if the customer needs
   an order number or anything else for pickup, then finish the call."""
 
-OUT_OF_TIME = "\n\nTime is almost up. In this turn, thank them and call end_call."
+HURRY = """
+
+The call has taken over a minute. Skip what is not essential, and go to your last question."""
+
+ASKED_ENOUGH = """
+
+You already asked about {topics} twice. Do not ask about it again, even in other words. If it is
+still unclear, {caller_name} will check it. Move on."""
+
+LAST_QUESTION = """
+
+You can ask one more question on this call, so make it the one that checks your notes."""
+
+CLOSING = """
+
+The call ends after this turn. Ask nothing more. If something is unclear, say that {caller_name}
+will check it. Thank them and call end_call."""
+
+# What a question is about, to notice when one detail is asked about again and again.
+TOPICS = {
+    "how to pay": r"\bpa(y|id)|zelle|venmo|cash app|credit card",
+    "the price": r"\bprice|\bcosts?\b|\btotal\b|how much",
+    "when it is ready": r"\bready\b|what (time|day)",
+}
+STILL_THERE = "Hello, are you still there?"
 
 TOOLS = [
     {
@@ -239,14 +276,20 @@ class CallAgent:
         """`act` carries out an action. `record` saves a line, again if its wording changes."""
         self.act = act
         self.record = record
+        self.caller_name = brief.caller_name
+        # A long request is explained in the next turn instead.
+        item = brief.item if len(brief.item) <= 80 else "something a customer needs"
+        purpose = f"an order for {item}" if brief.order else f"a quote for {item}"
         self.introduction = (
             f"Hi, this is {BRAND}, an AI assistant calling for {brief.caller_name}. "
-            f"This call is being transcribed. Is this {brief.business}?"
+            f"This call is being transcribed. Is this {brief.business}, and could you help with "
+            f"{purpose}?"
         )
         digits = callback_number[-10:]
         spoken = ", ".join(" ".join(part) for part in (digits[:3], digits[3:6], digits[6:]))
         self.phone_number = f"You can reach us at {spoken}."
         self.order = brief.order
+        self.acceptance = None
         if self.order:
             task = ORDER_TASK.format(caller_name=brief.caller_name, terms=self.order.terms)
             self.acceptance = (
@@ -296,7 +339,7 @@ class CallAgent:
         await self.act(Say(self.introduction, last=True, interruptible=False))
 
     async def check_in(self) -> None:
-        words = "Hello, are you still there?"
+        words = STILL_THERE
         if self.asking:
             words = f"I am still checking with {self.caller_name}. One moment, please."
         self._remember(words)
@@ -340,9 +383,46 @@ class CallAgent:
                         block["text"] = self.last_line.body
                 return
 
+    def _questions(self) -> list[str]:
+        """What we asked so far, one per turn, without the fixed words. Counted from what was
+        heard, so interruptions do not count and a reconnected call remembers."""
+        asked = []
+        for message in self.messages:
+            if message["role"] != "assistant":
+                continue
+            text = " ".join(b["text"] for b in message["content"] if b["type"] == "text")
+            for fixed in (self.introduction, self.acceptance, STILL_THERE):
+                text = text.replace(fixed or "", "")
+            questions = re.findall(r"[^.!?]*\?", text)
+            if questions:
+                asked.append(" ".join(questions))
+        return asked
+
+    def _pressure(self) -> tuple[str, bool]:
+        """What to tell the model about time and repeats, and if this turn is the last."""
+        elapsed = time.monotonic() - self.started
+        asked = self._questions()
+        if elapsed > WRAP_UP_SECONDS or len(asked) >= MAX_QUESTIONS:
+            return CLOSING.format(caller_name=self.caller_name), True
+        notes = ""
+        worn_out = [
+            topic
+            for topic, words in TOPICS.items()
+            if sum(bool(re.search(words, q, re.IGNORECASE)) for q in asked) >= MAX_REPEATS
+        ]
+        if worn_out:
+            notes += ASKED_ENOUGH.format(
+                topics=" and ".join(worn_out), caller_name=self.caller_name
+            )
+        if len(asked) == MAX_QUESTIONS - 1:
+            notes += LAST_QUESTION
+        elif elapsed > HURRY_SECONDS:
+            notes += HURRY
+        return notes, False
+
     async def _think(self, refused: bool = False) -> None:
         """Take a turn. `refused` means that an offer was just refused in this one."""
-        out_of_time = time.monotonic() - self.started > WRAP_UP_SECONDS
+        pressure, closing = self._pressure()
         said = ""
         calls = []
         try:
@@ -352,8 +432,8 @@ class CallAgent:
                 # Thinking would be heard as silence.
                 thinking={"type": "disabled"},
                 output_config={"effort": "low"},
-                system=self.system + (OUT_OF_TIME if out_of_time else ""),
-                tools=self._tools(),
+                system=self.system + pressure,
+                tools=self._tools(closing),
                 messages=self.messages,
             ) as stream:
                 async for text in stream.text_stream:
@@ -386,9 +466,12 @@ class CallAgent:
         for call in calls:
             await self._use(call, refused)
             if call.name in ("accept_offer", "ask_customer"):
-                break  # Hanging up now would cut off the answer.
+                return  # Hanging up now would cut off the answer.
+        # Never left to the model, which could go on asking.
+        if closing and not any(call.name in ("end_call", "wait") for call in calls):
+            await self.finish()
 
-    def _tools(self) -> list[dict]:
+    def _tools(self, closing: bool) -> list[dict]:
         if self.order:
             # Its terms are settled. Anything different needs a new approval.
             return [*TOOLS, ACCEPT_OFFER]
@@ -396,6 +479,7 @@ class CallAgent:
         if (
             self.customer_is_watching
             and not self.asking
+            and not closing
             and self.questions_left
             and time_left > QUESTION_SECONDS
         ):

@@ -100,7 +100,11 @@ async def test_claude_is_told_when_there_is_a_card(server, connect, shops, twili
                 "method": "tools/call",
                 "params": {
                     "name": "request_quotes",
-                    "arguments": {"business_ids": [shops["Second"]], "item": "a tuned xylophone"},
+                    "arguments": {
+                        "business_ids": [shops["Second"]],
+                        "item": "a tuned xylophone",
+                        "user_left_open": ["details", "date", "budget"],
+                    },
                     "_meta": {
                         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                         "io.modelcontextprotocol/clientInfo": {"name": "Claude", "version": "1"},
@@ -135,7 +139,7 @@ async def test_the_transcript_shows_while_the_call_runs(server, connect, shops, 
             assert not live["can_order"]
 
 
-async def test_hanging_up_keeps_what_was_said(server, connect, shops, twilio, claude):
+async def test_hanging_up_keeps_what_was_said(server, connect, shops, twilio, claude, db):
     async with mcp(server, connect()) as client:
         async with watched_call(client, twilio, claude, shops["Vendor"]) as (request, call, _):
             contact = contact_of(call)
@@ -146,6 +150,9 @@ async def test_hanging_up_keeps_what_was_said(server, connect, shops, twilio, cl
         [over] = (await watch(client, request))["calls"]
         assert (over["status"], over["outcome"]) == ("finished", "quoted")
         assert over["can_order"] and over["quote"]["price"] == 40
+        assert "order it at $40" in over["next_step"]
+        db.execute("update quotes set created_at = now() - interval '8 days'")
+        assert not (await watch(client, request))["calls"][0]["can_order"]
 
 
 async def test_hanging_up_while_it_rings(server, connect, shops, twilio):

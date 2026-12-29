@@ -20,7 +20,8 @@ from fastmcp.exceptions import ToolError
 from twilio.http.response import Response
 from twilio.request_validator import RequestValidator
 
-from offline_commerce.agent import phone, tools, voice
+from offline_commerce.agent import conversation, phone, tools, voice
+from offline_commerce.agent.conversation import MAX_QUESTIONS
 from offline_commerce.config import settings
 
 VENDOR, SECOND, LISTING, TEST_PHONE = (f"+1602555010{n}" for n in range(5, 9))
@@ -322,6 +323,48 @@ async def test_an_interruption_rewrites_what_was_said(server, connect, shops, tw
         await say(line, "Are you there?")
         assert await listen(line) == "As I was saying."
     assert "We need it" in json.dumps(claude.requests[2]["messages"])
+
+
+async def test_repeated_questions_are_limited(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+    async with on_the_phone(contact_of(twilio.sent("Calls")[0])) as line:
+        await say(line, "Hello.")
+        assert "a quote for a tuned xylophone" in await listen(line)
+        for n in range(MAX_QUESTIONS):
+            question = f"How is the deposit paid, again {n}?"
+            claude.script = [question]
+            await say(line, "By sale.")
+            assert await listen(line) == question
+            asked_twice = "asked about how to pay twice" in claude.requests[-1]["system"]
+            assert asked_twice == (n >= 2)
+            assert "Ask nothing more" not in claude.requests[-1]["system"]
+        # The model forgets to hang up, so the code does it.
+        claude.script = ["I will let Dana know to check that. Thank you."]
+        await say(line, "By sale.")
+        assert await listen(line) == "I will let Dana know to check that. Thank you."
+        assert "Ask nothing more" in claude.requests[-1]["system"]
+        assert "Goodbye" in await listen(line)
+        assert await listen(line) == {"type": "end"}
+
+
+async def test_a_long_call_is_wrapped_up(server, connect, shops, twilio, claude, monkeypatch):
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+    async with on_the_phone(contact_of(twilio.sent("Calls")[0])) as line:
+        await say(line, "Hello.")
+        await listen(line)
+        monkeypatch.setattr(conversation, "HURRY_SECONDS", 0)
+        claude.script = ["So forty dollars, right?"]
+        await say(line, "Forty dollars.")
+        await listen(line)
+        assert "over a minute" in claude.requests[-1]["system"]
+        monkeypatch.setattr(conversation, "WRAP_UP_SECONDS", 0)
+        claude.script = ["Thank you."]
+        await say(line, "Right.")
+        assert await listen(line) == "Thank you."
+        assert "Goodbye" in await listen(line)
+        assert await listen(line) == {"type": "end"}
 
 
 async def test_menus_are_navigated_without_an_introduction(server, connect, shops, twilio, claude):

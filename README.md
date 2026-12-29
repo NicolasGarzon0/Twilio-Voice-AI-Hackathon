@@ -40,6 +40,8 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
    Twilio converts between speech and text. We only exchange text.
 3. `conversation.py` decides what to say, with a fast Claude model. The introduction and
    the goodbye are fixed words, so saying that it is an AI never depends on a model.
+   Calls aim for 90 seconds: after two questions about one detail the model is told to move
+   on, and after six questions, or 190 seconds, the code ends the call.
 4. When the call ends, `review.py` has a stronger model read the transcript and save the
    quote. `get_request` returns it.
 

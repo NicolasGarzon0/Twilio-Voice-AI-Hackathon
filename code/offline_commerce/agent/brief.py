@@ -50,6 +50,21 @@ class Order:
         )
 
 
+@dataclass(frozen=True)
+class FollowUp:
+    """An order that was already placed, for a call that changes, cancels or checks it."""
+
+    kind: str
+    message: str | None
+    order: Order
+    confirmation: str | None = None
+
+    @property
+    def terms(self) -> str:
+        confirmation = labelled(("Confirmation", self.confirmation))
+        return f"{self.order.terms}\n{confirmation}".rstrip()
+
+
 def labelled(*pairs: tuple[str, str | None]) -> str:
     return "\n".join(f"{label}: {value}" for label, value in pairs if value)
 
@@ -87,6 +102,10 @@ class EarlierCall:
         )
 
 
+def order_of(row: dict) -> Order:
+    return Order(row["approved_price"], customer_phone=row["customer_phone"], **row["quotes"])
+
+
 @dataclass(frozen=True)
 class Brief:
     business: str
@@ -99,6 +118,8 @@ class Brief:
     left_open: Sequence[str] = ()
     # Set when this call places an order. Otherwise it asks for a quote.
     order: Order | None = None
+    # Set when this call is about an order that was already placed.
+    follow_up: FollowUp | None = None
     # True when the business called us.
     they_called: bool = False
     # What this business told this customer before, oldest first.
@@ -106,14 +127,20 @@ class Brief:
 
     @classmethod
     def of(cls, contact: dict, earlier: Sequence[EarlierCall] = ()) -> "Brief":
-        order = None
+        order = follow_up = None
         if row := contact["orders"]:
-            order = Order(
-                row["approved_price"], customer_phone=row["customer_phone"], **row["quotes"]
+            order = order_of(row)
+        if row := contact["follow_ups"]:
+            follow_up = FollowUp(
+                row["kind"],
+                row["message"],
+                order_of(row["orders"]),
+                confirmation=row["orders"]["confirmation"],
             )
         return cls(
             business=contact["business_name"],
             order=order,
+            follow_up=follow_up,
             they_called=bool(contact["callback_of"]),
             earlier=earlier,
             **contact["requests"],
@@ -122,7 +149,8 @@ class Brief:
     @property
     def wanted(self) -> str:
         """The item this call is about."""
-        return (self.order and self.order.offered_instead) or self.item
+        order = self.follow_up.order if self.follow_up else self.order
+        return (order and order.offered_instead) or self.item
 
     @property
     def request(self) -> str:
@@ -136,7 +164,9 @@ class Brief:
             # The price of an order is already approved, so the budget would only raise it.
             (
                 "Budget, only if they ask",
-                None if self.order or self.budget is None else f"up to {dollars(self.budget)}",
+                None
+                if self.order or self.follow_up or self.budget is None
+                else f"up to {dollars(self.budget)}",
             ),
         )
 
@@ -148,6 +178,13 @@ QUOTE_RULE = """\
 ORDER_RULE = """\
 - accept_offer is the only way to agree to anything. Never accept a price, a change or an
   extra in your own words.
+- Never give payment details or agree to pay on this call. The customer pays the business
+  directly."""
+
+FOLLOW_UP_RULE = """\
+- The only things you may settle are the ones the customer asked for above, at no extra cost.
+  Never agree to a fee, a higher price or another change, unless the customer accepts it during
+  this call. Never order anything new.
 - Never give payment details or agree to pay on this call. The customer pays the business
   directly."""
 

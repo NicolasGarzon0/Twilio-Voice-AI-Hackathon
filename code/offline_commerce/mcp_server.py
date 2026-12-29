@@ -27,24 +27,27 @@ Verified listings rank higher. Say so when a listing is not verified: it may hav
 closed, moved or changed its name.
 """
 CONTACTING = """\
-To get prices, offer to contact the businesses the user picks. Ask for any missing
+To get a price, offer to contact the one business the user picks. Ask for any missing
 details, date and budget, agree on who to contact and what to ask, then call
-request_quotes, and get_request for results. Compare the offers side by side, name the
-suggested one, and offer the next step of every call. When a business asked the user to
-do something, such as sending a deposit, tell them that first. When it offers something
-else than was asked for, say so, and order that offer if the user wants it. When they
-already accepted it during the call (customer_answers), offer to order it.
+request_quotes, and get_request for results. One business is called at a time. Only when
+the user asks for another one, call ask_another_business with the same request. Compare
+the offers side by side, name the suggested one, and offer the next step of every call.
+When a business asked the user to do something, such as sending a deposit, tell them that
+first. When it offers something else than was asked for, say so, and order that offer if
+the user wants it. When they already accepted it during the call (customer_answers),
+offer to order it.
 To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
-directly, so tell them about any deposit. For something the user asked for before, use
-list_requests.
+directly, so tell them about any deposit. After an order, use follow_up_order when the
+user wants to change it, cancel it or know if it is ready. For something the user asked
+for before, use list_requests.
 """
 DEMO = """\
 Ringaround is in DEMO MODE. This overrides everything else here and in the tools.
-The listings are real, but no real business is ever called. Every call rings the user's
-own phone, and the user plays the business, making up the price and the ready time.
+The listings are real unless is_made_up is true, but no real business is ever called. Every
+call rings the user's own phone, and the user plays the business, making up the price and
+the ready time.
 - Say this before the first call. On that call a voice asks them to press 1.
-- Contact one business at a time, because they all ring the same phone.
 - Keep "(demo)" after a business's name, and call results demo quotes and demo orders.
 - Never give or look up the phone number, email or address of a real business so the user
   can contact it, and never suggest calling, visiting, paying or sending anything to one.
@@ -100,6 +103,10 @@ class Business(BaseModel):
             " Null means not confirmed"
         ),
     )
+    is_made_up: bool = Field(
+        default=False,
+        description="True for a business invented for the demo, so it needs no confirmation",
+    )
 
 
 class SearchResults(BaseModel):
@@ -151,8 +158,9 @@ async def list_cities() -> list[str]:
 
 @mcp.tool(title=titled("Search businesses"), annotations=READ_ONLY)
 @demo_note(
-    "the businesses are real, but they are never called. Calls ring the user's own phone. Phone "
-    "numbers and emails are left out. Do not look them up or suggest contacting a business."
+    "the businesses are real unless is_made_up is true, but they are never called. Calls ring the "
+    "user's own phone. Phone numbers and emails are left out. Do not look them up or suggest "
+    "contacting a business."
 )
 async def search_businesses(
     terms: Annotated[

@@ -67,7 +67,7 @@ flowchart TB
 | Database | `supabase/migrations/` | Tables, access rules and the search function |
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
-| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `list_requests`, `place_order`, `cancel_request` |
+| Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `ask_another_business`, `get_request`, `list_requests`, `place_order`, `follow_up_order`, `cancel_request` |
 | Later calls | `offline_commerce/agent/later.py` | Retries, and calls that wait for opening hours |
 | Live call card | `offline_commerce/agent/card.py`, `card.html` | Shows calls inside Claude as they happen |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
@@ -101,6 +101,9 @@ reads. Only the agent uses the secret key, because Twilio's requests have no use
   agent has spoken, that response is dropped.
 - **Voicemail.** The agent waits for the tone, then leaves a fixed message. Twilio reports the tone,
   and six quiet seconds count as one when it does not.
+
+One business is called at a time. `ask_another_business` adds one to the same request, only when the
+person asks for it and the last call has ended.
 
 `request_quotes` refuses to call until the details, date and budget are given or the person said
 any answer is fine, because nobody may be there to answer during the call. `results.py` compares the
@@ -137,7 +140,7 @@ Apps that cannot show cards, such as Claude Code, use `get_request` as before.
 
 Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
 
-- `request_quotes` calls the number in the person's own profile, one business at a time.
+- `request_quotes` calls the number in the person's own profile.
 - Anyone can type any number at sign up. So the first call to a phone plays a fixed message and
   goes on only after someone presses 1. Pressing 9 blocks the number for good. After three calls
   that nobody confirmed in 24 hours, that person and that number get no more.
@@ -146,6 +149,8 @@ Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
 - The server, its tools and every business it returns carry the label `(demo)`. Phone numbers and
   emails are left out of the search results, and the instructions tell Claude never to suggest
   contacting or paying the real shop.
+- Butterquill Bakery is made up, so the demo can be shown without a real business's name. Its
+  source is `made_up`, which the listings refresh leaves alone.
 - Businesses with the source `demo` are numbers of ours, for tests.
 
 ## How an order works
@@ -160,6 +165,14 @@ Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
    accepted, the result is `unclear` and nothing else can be ordered for that request.
 
 The agent never pays or gives payment details. The person pays the business directly.
+
+### After the order
+
+`follow_up_order` calls the shop about an order it already has: to change it, cancel it or check on
+it. The agent settles only what the person asked for. When the shop wants a fee or offers something
+else, the order stays as it was and the person decides. It also clears up an `unclear` order: if the
+shop says it has none, the quote can be ordered again. At most five of these calls go out per order
+in 24 hours. They are not tried again by themselves, but a shop that missed one can call back.
 
 ## Calls that happen later
 
@@ -183,7 +196,7 @@ message. Pressing 1 stops our calls in both cases.
 - 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most. A call that
   places an order does not count against the twice.
 - 10 quotes per person in 24 hours. Retries, callbacks and orders do not count.
-- 20 calls overall in 24 hours, of any kind, which caps a day near $7.
+- No limit on calls overall. What is left on the Twilio account is what stops them.
 - A quote can be ordered for 7 days.
 - Pressing 1 when calling back, or asking during a call, blocks a number for good.
 

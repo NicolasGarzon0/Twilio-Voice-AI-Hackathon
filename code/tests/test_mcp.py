@@ -177,3 +177,12 @@ def test_people_cannot_read_each_others_profiles(server, connect, db):
         headers={"apikey": settings.supabase_publishable_key, "Authorization": f"Bearer {token}"},
     )
     assert len(response.json()) == 1
+
+
+async def test_a_cake_search_shows_the_made_up_bakery(server, connect, db):
+    async with claude(server, connect()) as client:
+        terms = ["bakery", "cake shop", "dessert shop"]
+        result = await client.call_tool("search_businesses", {"terms": terms})
+        [bakery] = [b for b in result.structured_content["businesses"] if b["is_made_up"]]
+        assert bakery["name"] == "Butterquill Bakery (demo)"
+        assert not bakery["phones"] and not bakery["address"]

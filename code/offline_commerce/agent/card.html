@@ -218,13 +218,15 @@
         cancelled: "Cancelled",
         ordered: "Ordered",
         changed: "Not ordered, the terms changed",
-        unclear: "Unclear. Ask the shop if it has the order",
+        unclear: "Unclear if the shop has the order",
       };
-      const GOOD = ["quoted", "ordered", "changed"];
+      const SETTLED = { change: "Order changed", cancel: "Order cancelled", check: "They answered" };
+      const ABOUT = { change: "Call to change the order", cancel: "Call to cancel the order", check: "Call to check on the order" };
+      const GOOD = ["quoted", "ordered", "changed", "settled"];
 
       let request = null; // What watch_request last said.
       let requestId = null;
-      let isOrderCard = false;
+      let isLaterCard = false;
       let stopped = false;
       let showEarlier = false;
       let lastNews = performance.now(); // When something about the calls last changed.
@@ -241,6 +243,9 @@
       };
 
       function label(call) {
+        if (call.order_cancelled) return "Ordered, then cancelled";
+        if (call.outcome === "settled") return SETTLED[call.follow_up];
+        if (call.outcome === "not_settled") return "Not settled, the order stays as it was";
         if (call.is_rehearsal && call.outcome === "unclear") return "Unclear. Nothing real was ordered";
         if (call.status !== "finished") return STATES[call.status] ?? words(call.status);
         return OUTCOMES[call.outcome] ?? words(call.outcome ?? "finished");
@@ -272,7 +277,7 @@
         // one made out of date is folded away.
         const current = request.calls.filter((call) => !call.is_replaced);
         const replaced = request.calls.filter((call) => call.is_replaced);
-        const isOrder = (call) => call.approved_price !== null;
+        const isOrder = (call) => call.approved_price !== null || call.follow_up;
         place($("calls"), [...current.filter(isOrder).reverse(), ...current.filter((call) => !isOrder(call))]);
         place($("earlier"), replaced);
         $("earlier").hidden = !showEarlier;
@@ -310,7 +315,7 @@
         const time = new Date(call.called_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
         const how = call.they_called ? "They called back at" : call.is_retry ? "Second try at" : "Called at";
 
-        draw(parts.head, [call.business, call.is_rehearsal, call.approved_price, label(call), live, mood, call.is_retry], () => [
+        draw(parts.head, [call.business, call.is_rehearsal, call.approved_price, call.follow_up, label(call), live, mood, call.is_retry], () => [
           face(mood),
           make(
             "div",
@@ -328,6 +333,7 @@
                 [
                   `${how} ${time}`,
                   call.approved_price !== null && `Order call, up to ${dollars(call.approved_price)}`,
+                  ABOUT[call.follow_up],
                   call.is_rehearsal && "Demo call to your own phone. Answer as the shop",
                 ]
                   .filter(Boolean)
@@ -337,7 +343,7 @@
         ]);
 
         draw(parts.question, call.question, () => (call.question ? questionParts(call.question, id) : []));
-        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome, call.next_step], () => resultParts(call));
+        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome, call.next_step, call.order_cancelled], () => resultParts(call));
 
         const shownLines = me.open ? call.lines : live ? call.lines.slice(-4) : [];
         draw(parts.said, [shownLines, call.lines.length, me.open], () => lineParts(call, shownLines, me));
@@ -398,7 +404,7 @@
 
       // What the shop told the customer to do comes first. Nothing here is done for them.
       function stepParts(call) {
-        if (!hasSteps(call)) return [];
+        if (!hasSteps(call) || call.order_cancelled) return [];
         const ordered = call.outcome === "ordered";
         const then = call.is_rehearsal
           ? "This was a demo call, so do not pay or send anything."
@@ -538,7 +544,7 @@
         const text =
           `Live call card, request ${requestId}: ` +
           request.calls
-            .map((call) => `${call.business}, ${call.approved_price === null ? "quote call" : "order call the user approved"}${call.they_called ? ", where the business called back" : call.is_retry ? ", second try" : ""}, ${label(call).toLowerCase()}`)
+            .map((call) => `${call.business}, ${call.follow_up ? ABOUT[call.follow_up].toLowerCase() : call.approved_price === null ? "quote call" : "order call the user approved"}${call.they_called ? ", where the business called back" : call.is_retry ? ", second try" : ""}, ${label(call).toLowerCase()}`)
             .join("; ") +
           (request.planned.length ? `; ${request.planned.length} more planned` : "") +
           (request.calls.some((call) => call.is_rehearsal) ? ". This is a demo: the user's own phone rang and they played the business, so never suggest contacting or paying the real one" : "") +
@@ -615,20 +621,20 @@
       }
       setInterval(tick, 1000);
 
-      // An order placed from the chat opens a second card for the same request. The first one
+      // An order or another shop from the chat opens a second card for the same request. The first one
       // steps aside, so there is one place to look.
       function takeOver() {
         try {
           const channel = new BroadcastChannel(`ringaround-${requestId}`);
           channel.onmessage = ({ data }) => {
-            if (data === "order" && !isOrderCard) {
+            if (data === "order" && !isLaterCard) {
               stopped = true;
               clearTimeout(timer);
               for (const id of ["calls", "planned", "more", "earlier", "after"]) $(id).hidden = true;
               $("notice").textContent = "This continues in the newer card below.";
-            } else if (data === "hello" && isOrderCard) channel.postMessage("order");
+            } else if (data === "hello" && isLaterCard) channel.postMessage("order");
           };
-          channel.postMessage(isOrderCard ? "order" : "hello");
+          channel.postMessage(isLaterCard ? "order" : "hello");
         } catch {
           // Without it, both cards simply stay live.
         }
@@ -650,7 +656,7 @@
           return;
         }
         requestId = data.request_id;
-        isOrderCard = !data.contacting;
+        isLaterCard = !data.contacting || data.is_another;
         const refused = data.not_contacted ?? [];
         if (refused.length) {
           $("calls").before(

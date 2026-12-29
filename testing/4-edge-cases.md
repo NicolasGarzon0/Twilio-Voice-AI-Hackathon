@@ -1,6 +1,6 @@
 # 4. Edge cases
 
-Before: [3. Place an order](3-place-an-order.md) · [All guides](README.md)
+Before: [3. Place an order](3-place-an-order.md) · Next: [5. Follow up on an order](5-follow-ups.md)
 
 Do [guide 2](2-get-a-quote.md) once first, so that your phone is confirmed. Start a new request for
 each test, unless it says otherwise.

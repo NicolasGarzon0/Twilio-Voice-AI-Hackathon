@@ -9,7 +9,7 @@ Paste this into a new chat:
 > Find a bakery near me and get a quote for a dozen vanilla cupcakes for Friday at noon, under $60.
 > No other details, any flavor of frosting is fine.
 
-Claude lists real shops, each marked `(demo)`, and asks which one to contact. Pick one:
+Claude lists shops, each marked `(demo)`, and asks which one to contact. Pick one:
 
 > Contact the first one.
 
@@ -46,4 +46,5 @@ The agent chooses its own words, so the order can differ a little.
 | Say this to Claude | What should happen |
 | --- | --- |
 | "Show me the full transcript." | Every line that was said on the call |
+| "Ask the second shop too." Your phone rings again, so give another price. | Claude compares both quotes and suggests one |
 | "What have I asked for so far?" | Your past requests, with prices and results |

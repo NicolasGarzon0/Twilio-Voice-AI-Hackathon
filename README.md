@@ -30,6 +30,7 @@ Ringaround makes that call for you, without leaving your chat with Claude.
 - **Calls the shop you pick** and asks for the price, the ready time and any deposit.
 - **Shows the call live** in Claude. If the shop has a question, you can answer it on the spot.
 - **Orders only after your yes.** If the price or terms change, it stops and asks you again.
+- **Follows up.** Ask to change the pickup time, cancel, or check if it is ready, and it calls again.
 - **Handles real life.** It tries a missed call again, picks up when the shop calls back, and
   remembers what the shop told you before.
 
@@ -67,6 +68,7 @@ Each guide has what to say and what you should see.
 | [2. Get a quote](testing/2-get-a-quote.md) | The first call, with a script for playing the shop |
 | [3. Place an order](testing/3-place-an-order.md) | Approving a quote and the order call |
 | [4. Edge cases](testing/4-edge-cases.md) | New prices, missed calls, questions during a call and more |
+| [5. Follow up on an order](testing/5-follow-ups.md) | Changing, checking on and cancelling an order |
 
 ## How it works
 

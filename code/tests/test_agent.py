@@ -187,17 +187,33 @@ def mcp(server, token):
     return Client(f"{server}/mcp", auth=BearerAuth(token))
 
 
-async def ask(client, *business_ids, **arguments):
+async def ask(client, business_id, **arguments):
     result = await client.call_tool(
         "request_quotes",
         {
-            "business_ids": list(business_ids),
+            "business_id": business_id,
             "item": "a tuned xylophone",
             "user_left_open": ["details", "date", "budget"],
             **arguments,
         },
     )
     return result.structured_content
+
+
+async def ask_another(client, request, business_id):
+    arguments = {"request_id": request["request_id"], "business_id": business_id}
+    return (await client.call_tool("ask_another_business", arguments)).structured_content
+
+
+async def one_by_one(client, twilio, *shops, **arguments):
+    """Ask one shop after the other for the same request. The caller ends each call."""
+    request = None
+    for shop in shops:
+        if request:
+            request = await ask_another(client, request, shop)
+        else:
+            request = await ask(client, shop, **arguments)
+        yield request, twilio.sent("Calls")[-1]
 
 
 async def results(client, request, **arguments):
@@ -240,6 +256,15 @@ async def listen(line):
         said += event["token"]
         if event["last"]:
             return said
+
+
+async def until(check):
+    """Wait for something the server does in the background."""
+    for _ in range(100):
+        if found := await check():
+            return found
+        await asyncio.sleep(0.1)
+    raise AssertionError("It never happened")
 
 
 def contact_of(call):
@@ -348,24 +373,22 @@ async def test_missing_details_are_asked_for_before_calling(
 
 async def test_quotes_come_back_compared(server, connect, shops, twilio, claude, db):
     async with mcp(server, connect()) as client:
-        request = await ask(
-            client,
-            shops["Vendor"],
-            shops["Second"],
-            needed_by="Friday",
-            budget=50,
-            user_left_open=["details"],
-        )
         terms = {
             VENDOR: {"price": 60, "meets_deadline": True, "deposit": "Half up front"},
             SECOND: {"price": 30, "meets_deadline": False, "open_questions": ["delivery fee"]},
         }
-        for call in twilio.sent("Calls"):
+        both = shops["Vendor"], shops["Second"]
+        asked = {"needed_by": "Friday", "budget": 50, "user_left_open": ["details"]}
+        async for request, call in one_by_one(client, twilio, *both, **asked):  # noqa: B007
             async with on_the_phone(contact_of(call)) as line:
                 await say(line, "Hello.")
                 await listen(line)
+                with pytest.raises(ToolError, match="still going on"):
+                    await ask_another(client, request, shops["Listing"])
             claude.script = [{**REVIEW, **terms[call["To"]]}]
             await post(call["StatusCallback"], CallStatus="completed")
+        with pytest.raises(ToolError, match="already asked"):
+            await ask_another(client, request, shops["Vendor"])
         status = await results(client, request)
         offers = {offer["business"]: offer for offer in status["comparison"]["offers"]}
         assert offers["Vendor (demo)"]["over_budget_by"] == 10
@@ -388,6 +411,17 @@ async def test_quotes_come_back_compared(server, connect, shops, twilio, claude,
         assert "Budget" not in claude.requests[0]["system"]
 
 
+async def test_a_made_up_bakery_always_rings_the_person_who_asked(
+    server, connect, shops, twilio, claude, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    [bakery] = db.execute("select id::text from businesses where source = 'made_up'").fetchone()
+    async with mcp(server, connect()) as client:
+        request = await ask(client, bakery)
+        assert request["contacting"][0]["business"] == "Butterquill Bakery (demo)"
+        assert twilio.sent("Calls")[-1]["To"].endswith("0100")
+
+
 async def test_an_interruption_rewrites_what_was_said(server, connect, shops, twilio, claude, db):
     claude.script = ["We need it by Friday at noon.", "Sorry, go ahead."]
     async with mcp(server, connect()) as client:
@@ -406,6 +440,11 @@ async def test_an_interruption_rewrites_what_was_said(server, connect, shops, tw
     heard = claude.requests[1]["messages"]
     assert heard[-2]["content"][0]["text"] == "We need it"
 
+    async def is_saved():
+        lines = "select 1 from messages where contact_id = %s and body = 'Sorry, go ahead.'"
+        return db.execute(lines, [contact]).fetchone()
+
+    await until(is_saved)
     # The line dropped, and Twilio connects again: the agent remembers the conversation.
     claude.script = ["As I was saying."]
     async with on_the_phone(contact, connectionType="reconnect") as line:
@@ -471,7 +510,8 @@ async def test_silence_and_claude_failing(server, connect, shops, twilio, claude
     monkeypatch.setattr(voice, "FIRST_WORDS", 0.1)
     monkeypatch.setattr(voice, "PATIENCE", 0.3)
     async with mcp(server, connect()) as client:
-        await ask(client, shops["Vendor"], shops["Second"])
+        await ask(client, shops["Vendor"])
+        await ask(client, shops["Second"])
     first, second = map(contact_of, twilio.sent("Calls"))
     async with on_the_phone(first) as line:
         assert "AI assistant" in await listen(line)
@@ -589,8 +629,6 @@ async def test_a_demo_call_rings_the_person_who_asked_once_they_agree(
     server, connect, shops, twilio, claude, db
 ):
     async with mcp(server, connect()) as client:
-        with pytest.raises(ToolError, match="one at a time"):
-            await ask(client, shops["Listing"], shops["Vendor"])
         request = await ask(client, shops["Listing"])
         assert "ends in 0100" in request["demo"] and "Listing (demo)" in request["demo"]
         [call] = twilio.sent("Calls")
@@ -687,8 +725,6 @@ async def test_the_daily_limit(server, connect, shops, twilio, claude, db):
 
         for n in range(8):
             db.execute(ADD_CALLS, [f"Shop {n}", 1, request["request_id"]])
-        # Leaves room under the limit for everyone, which counts every call.
-        db.execute("delete from contacts where business_name = 'Vendor' and outcome = 'no_answer'")
         [refused] = (await ask(client, shops["Vendor"]))["not_contacted"]
         assert "10 quotes in the last 24 hours" in refused["reason"]
         zone = ZoneInfo("America/Phoenix")
@@ -702,12 +738,11 @@ async def test_the_daily_limit(server, connect, shops, twilio, claude, db):
         assert (await order(client, contact))["business"] == "Vendor (demo)"
 
 
-async def test_the_limit_for_everyone_counts_every_call(server, connect, shops, twilio, claude, db):
+async def test_there_is_no_limit_for_everyone_together(server, connect, shops, twilio, claude, db):
     async with mcp(server, connect()) as client:
         request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
-        db.execute(ADD_CALLS, ["Vendor", 19, request["request_id"]])
-        with pytest.raises(ToolError, match="limit for today"):
-            await order(client, contact)
+        db.execute(ADD_CALLS, ["Vendor", 30, request["request_id"]])
+        assert (await order(client, contact))["business"] == "Vendor (demo)"
 
 
 async def test_only_twilio_can_use_the_webhooks(server):
@@ -723,16 +758,14 @@ ORDERED = {**REVIEW, "outcome": "ordered", "confirmation": "Order 12, under Dana
 
 async def quoted(client, twilio, claude, *shops, **changes):
     """Collect quotes, and return the request and what get_request says about each."""
-    request = await ask(client, *shops)
-    for call in twilio.sent("Calls")[-len(shops) :]:
+    async for request, call in one_by_one(client, twilio, *shops):  # noqa: B007
         async with on_the_phone(contact_of(call)) as line:
             await say(line, "Hello.")
             await listen(line)
         claude.script = [{**REVIEW, **changes}]
         await post(call["StatusCallback"], CallStatus="completed")
     contacts = (await results(client, request))["contacts"]
-    # In the order asked for, as the calls start together.
-    return request, sorted(contacts, key=lambda c: shops.index(c["business_id"]))
+    return request, contacts
 
 
 async def order(client, contact, price=40, **arguments):
@@ -789,7 +822,9 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
 
         placed = (await results(client, request))["contacts"][-1]
         assert placed["outcome"] == "ordered"
-        assert placed["order"] == {"approved_price": 40, "confirmation": "Order 12, under Dana"}
+        assert placed["order"] == {
+            "approved_price": 40, "cancelled_at": None, "confirmation": "Order 12, under Dana"
+        }  # fmt: skip
         with pytest.raises(ToolError, match="already ordered"):
             await order(client, other)
 
@@ -935,8 +970,7 @@ async def test_an_order_call_can_be_cancelled_while_it_rings(
 
 async def missed(client, twilio, *shops):
     """Ask for quotes that nobody picks up for."""
-    request = await ask(client, *shops)
-    for call in twilio.sent("Calls")[-len(shops) :]:
+    async for request, call in one_by_one(client, twilio, *shops):  # noqa: B007
         await post(call["StatusCallback"], CallStatus="no-answer")
     return request
 
@@ -979,8 +1013,8 @@ async def test_voicemail_is_tried_again_but_a_person_who_hung_up_is_not(
     server, connect, shops, twilio, claude
 ):
     async with mcp(server, connect()) as client:
-        request = await ask(client, shops["Vendor"], shops["Second"])
-        for call in twilio.sent("Calls"):
+        both = shops["Vendor"], shops["Second"]
+        async for request, call in one_by_one(client, twilio, *both):  # noqa: B007
             async with on_the_phone(contact_of(call)) as line:
                 await say(line, "Hello.")
                 await listen(line)
@@ -1302,8 +1336,8 @@ async def test_voicemail_gets_the_whole_message_after_the_greeting(
     server, connect, shops, twilio, claude, monkeypatch
 ):
     async with mcp(server, connect()) as client:
-        request = await ask(client, shops["Vendor"], shops["Second"], needed_by="Friday")
-        first, second = twilio.sent("Calls")
+        request = await ask(client, shops["Vendor"], needed_by="Friday")
+        [first] = twilio.sent("Calls")
         # Twilio hears the tone.
         async with on_the_phone(contact_of(first)) as line:
             await say(line, GREETING)
@@ -1315,14 +1349,16 @@ async def test_voicemail_gets_the_whole_message_after_the_greeting(
                 assert part in message
             assert message.count("6 0 2, 5 5 5, 0 1 9 9") == 2
             assert await listen(line) == {"type": "end"}
+        await post(first["StatusCallback"], CallStatus="completed")
         # It does not, so the greeting is over when it stays quiet.
+        await ask_another(client, request, shops["Second"])
+        second = twilio.sent("Calls")[-1]
         monkeypatch.setattr(voice, "GREETING_PAUSE", 0.5)
         async with on_the_phone(contact_of(second)) as line:
             await say(line, GREETING)
             assert "Please call us back" in await asyncio.wait_for(listen(line), 3)
             assert await listen(line) == {"type": "end"}
-        for call in (first, second):
-            await post(call["StatusCallback"], CallStatus="completed")
+        await post(second["StatusCallback"], CallStatus="completed")
         status = await results(client, request)
         assert [c["outcome"] for c in status["contacts"]] == ["voicemail"] * 2
         assert len(status["planned"]) == 2

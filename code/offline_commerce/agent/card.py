@@ -69,6 +69,8 @@ class LiveCall(BaseModel):
     can_order: bool
     approved_price: float | None = Field(description="Set when this call places an order")
     confirmation: str | None
+    order_cancelled: bool
+    follow_up: str | None = Field(description="change, cancel or check, on a call about an order")
     next_step: str | None
 
 
@@ -128,7 +130,9 @@ async def watch_request(request_id: UUID, on_screen: bool = True) -> LiveRequest
         planned=planned,
         is_over=not planned
         and all(c["status"] == "finished" for c in calls)
-        and any(c["outcome"] in ("ordered", "unclear") for c in calls),
+        and any(c["outcome"] in ("ordered", "unclear") for c in calls)
+        # A shop that missed a call about its order can still call back.
+        and not (calls[-1]["follow_up"] and calls[-1]["outcome"] in ("voicemail", "no_answer")),
     )
 
 
@@ -149,7 +153,8 @@ async def fetch(request_id: UUID) -> dict:
                 "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,"
                 "deposit,meets_deadline,open_questions,created_at,"
                 "offered_instead,customer_steps),"
-                "order:orders(approved_price,confirmation),"
+                "order:orders(approved_price,confirmation,cancelled_at),"
+                "follow_up:follow_ups(kind,message,has_order,ready_by,customer_steps),"
                 "messages(speaker,body,created_at),"
                 "questions(question_id:id,body,options,answer,closed_at)),"
                 "planned_calls(business_name,is_rehearsal,call_at,retry_of,quote_id,closed_at,"
@@ -192,6 +197,8 @@ def describe(
         can_order=orderable,
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
+        order_cancelled=bool(order.get("cancelled_at")),
+        follow_up=call["follow_up"] and call["follow_up"]["kind"],
         next_step=next_step,
         **{key: call[key] for key in ("is_rehearsal", "status", "outcome", "summary")},
     )

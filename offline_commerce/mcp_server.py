@@ -11,7 +11,7 @@ from fastmcp.server.auth.providers.supabase import SupabaseProvider
 from pydantic import BaseModel, Field
 
 from offline_commerce import database
-from offline_commerce.agent.tools import tools
+from offline_commerce.agent.card import tools
 from offline_commerce.config import settings
 
 INSTRUCTIONS = """\

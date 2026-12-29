@@ -9,7 +9,8 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import httpx
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.apps import UI_EXTENSION_ID, AppConfig
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 from twilio.base.exceptions import TwilioException
@@ -28,8 +29,11 @@ REVIEW_SECONDS = 45
 WAIT_SECONDS = 40
 # The statuses that rule a listing out of search rule it out here too.
 BAD_WEBSITES = ("closing", "gone", "moved", "parked", "wrong_site")
+# The live call card, served by card.py.
+CARD = "ui://ringaround/calls.html"
+SHOWS_CARD = AppConfig(resource_uri=CARD)
 
-# Every business asks about these, and the agent cannot ask the user during a call.
+# Every business asks about these, and the user may not be there to answer during a call.
 QUESTIONS = {
     "details": "size, quantity, flavor or color, pickup or delivery, whatever fits the item",
     "date": "when they need it",
@@ -61,8 +65,22 @@ class Planned(BaseModel):
     is_order: bool = Field(description="True when the call places the order the user approved")
 
 
+LiveCard = Annotated[
+    bool,
+    Field(
+        description=(
+            "True when the user sees a live card with the call as it happens, where they can hang "
+            "up, answer the agent and approve an order. Say so in a sentence and end your turn "
+            "without calling get_request. Call it when they ask, or say the calls are done. "
+            "When false, use get_request now."
+        )
+    ),
+]
+
+
 class RequestStarted(BaseModel):
     request_id: UUID
+    live_card: LiveCard = False
     contacting: list[Started]
     planned: list[Planned] = Field(description="Closed now, so called when they are likely open")
     not_contacted: list[NotContacted]
@@ -96,6 +114,7 @@ class OrderStarted(BaseModel):
     call_at: datetime | None = Field(
         description="Set when the business is closed now and the order will be placed later"
     )
+    live_card: LiveCard = False
 
 
 class Contact(BaseModel):
@@ -150,7 +169,10 @@ class RequestStatus(BaseModel):
     contacts: list[Contact]
 
 
-@tools.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+@tools.tool(
+    app=SHOWS_CARD,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
 async def request_quotes(
     business_ids: Annotated[
         list[UUID],
@@ -190,6 +212,7 @@ async def request_quotes(
             ),
         ),
     ] = None,
+    context: Context | None = None,
 ) -> RequestStarted:
     """Have an AI assistant phone businesses and ask for a quote. This makes real calls.
 
@@ -247,9 +270,11 @@ async def request_quotes(
         },
     )
     results = await asyncio.gather(*(start(request, b) for b in businesses))
+    contacting = [result for result in results if isinstance(result, Started)]
     return RequestStarted(
         request_id=request["id"],
-        contacting=[result for result in results if isinstance(result, Started)],
+        live_card=shows_card(context) and bool(contacting),
+        contacting=contacting,
         planned=[result for result in results if isinstance(result, Planned)],
         not_contacted=[result for result in results if isinstance(result, NotContacted)],
     )
@@ -341,7 +366,10 @@ async def dial(number: str, is_rehearsal: bool, opener: str, **arguments: Any) -
     return None
 
 
-@tools.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+@tools.tool(
+    app=SHOWS_CARD,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
 async def place_order(
     quote_id: Annotated[UUID, Field(description="From get_request, for the quote the user chose")],
     approved_price: Annotated[
@@ -365,6 +393,7 @@ async def place_order(
             ),
         ),
     ] = None,
+    context: Context | None = None,
 ) -> OrderStarted:
     """Phone a business again and accept its quote. This makes a real call and a real order.
 
@@ -428,7 +457,12 @@ async def place_order(
         business=quoted["business_name"],
         is_rehearsal=quoted["is_rehearsal"],
         call_at=call_at,
+        live_card=shows_card(context) and call_at is None,
     )
+
+
+def shows_card(context: Context | None) -> bool:
+    return context is not None and context.client_supports_extension(UI_EXTENSION_ID)
 
 
 async def fetch(request_id: UUID) -> dict:
@@ -456,6 +490,35 @@ async def fetch(request_id: UUID) -> dict:
     if not rows:
         raise ToolError("No such request.")
     return rows[0]
+
+
+def still_to_come(request: dict) -> tuple[list[Planned], list[str | None]]:
+    """The calls that wait for their time, and the next step after each call that was made."""
+    waiting = [plan for plan in request["planned_calls"] if plan["closed_at"] is None]
+    planned = [
+        Planned(
+            business=plan["business_name"],
+            is_rehearsal=plan["is_rehearsal"],
+            call_at=plan["call_at"],
+            is_retry=plan["retry_of"] is not None,
+            is_order=plan["quote_id"] is not None,
+        )
+        for plan in waiting
+    ]
+    return planned, next_steps(request["contacts"], {plan["retry_of"] for plan in waiting})
+
+
+async def finish_stuck(contacts: list[dict]) -> bool:
+    """Try failed reviews again. Returns whether there were any."""
+    long_ago = datetime.now(UTC) - timedelta(seconds=REVIEW_SECONDS)
+    stuck = [
+        contact["id"]
+        for contact in contacts
+        if contact["status"] == "reviewing"
+        and datetime.fromisoformat(contact["ended_at"]) < long_ago
+    ]
+    await asyncio.gather(*(review.finish(id) for id in stuck))
+    return bool(stuck)
 
 
 @tools.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
@@ -516,30 +579,10 @@ async def get_request(
         and finished < len(request["contacts"])
         and time.monotonic() < deadline
     ):
-        long_ago = datetime.now(UTC) - timedelta(seconds=REVIEW_SECONDS)
-        stuck = [
-            contact["id"]
-            for contact in request["contacts"]
-            if contact["status"] == "reviewing"
-            and datetime.fromisoformat(contact["ended_at"]) < long_ago
-        ]
-        if stuck:
-            await asyncio.gather(*(review.finish(id) for id in stuck))
-        else:
+        if not await finish_stuck(request["contacts"]):
             await asyncio.sleep(3)
         request = await fetch(request_id)
-    waiting = [plan for plan in request["planned_calls"] if plan["closed_at"] is None]
-    planned = [
-        Planned(
-            business=plan["business_name"],
-            is_rehearsal=plan["is_rehearsal"],
-            call_at=plan["call_at"],
-            is_retry=plan["retry_of"] is not None,
-            is_order=plan["quote_id"] is not None,
-        )
-        for plan in waiting
-    ]
-    steps = next_steps(request["contacts"], {plan["retry_of"] for plan in waiting})
+    planned, steps = still_to_come(request)
     return RequestStatus(
         item=request["item"],
         all_finished=not planned and all(c["status"] == "finished" for c in request["contacts"]),

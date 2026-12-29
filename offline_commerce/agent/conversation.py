@@ -191,6 +191,39 @@ ACCEPT_OFFER = {
     },
 }
 
+# How many times one call can stop to ask the customer, and the time that has to be left for it.
+MOST_QUESTIONS = 2
+QUESTION_SECONDS = 60
+
+ASK_CUSTOMER = {
+    "name": "ask_customer",
+    "description": (
+        "Ask the customer something while the business stays on the line. The customer is watching "
+        "this call and can answer within seconds. Use it only when the business cannot do exactly "
+        "what was asked, or needs a choice your request does not settle, and the answer changes "
+        "the quote. Say nothing yourself: the business is told for you to hold a moment. The "
+        "answer arrives later as a message in brackets."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": (
+                    "One short question that makes sense to someone who did not follow the call, "
+                    "such as: They only have vanilla. Is that fine?"
+                ),
+            },
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Two or three likely answers, a few words each",
+            },
+        },
+        "required": ["question", "options"],
+    },
+}
+
 # Signs of a machine. Introducing ourselves to one would waste the call.
 RECORDING = re.compile(
     r"\bpress\b|\bdial\b|\bextension\b|voice ?mail|after the (tone|beep)|leave (us |me )?a message"
@@ -226,7 +259,15 @@ class AcceptOffer:
     """The order is about to be placed. Carried out before the words are spoken."""
 
 
-Action = Say | PressKeys | Wait | HangUp | AcceptOffer
+@dataclass(frozen=True)
+class AskCustomer:
+    """Show the customer a question. The answer comes back through `learn` and `respond`."""
+
+    question: str
+    options: list[str]
+
+
+Action = Say | PressKeys | Wait | HangUp | AcceptOffer | AskCustomer
 
 
 class CallAgent:
@@ -275,7 +316,11 @@ class CallAgent:
         if brief.they_called:
             earlier = brief.earlier or "Nobody answered, or it was cut off."
             task = CALLBACK.format(earlier=earlier) + task
-        self.tools = [*TOOLS, ACCEPT_OFFER] if self.order else TOOLS
+        self.caller_name = brief.caller_name
+        # Kept up to date from outside, as asking nobody would only waste the business's time.
+        self.customer_is_watching = False
+        self.asking = False
+        self.questions_left = MOST_QUESTIONS
         self.system = SYSTEM.format(
             brand=BRAND,
             today=spoken_date(datetime.now(UTC)),
@@ -311,8 +356,27 @@ class CallAgent:
         await self.act(Say(self.introduction, last=True, interruptible=False))
 
     async def check_in(self) -> None:
-        self._remember(STILL_THERE)
-        await self.act(Say(STILL_THERE, last=True))
+        words = STILL_THERE
+        if self.asking:
+            words = f"I am still checking with {self.caller_name}. One moment, please."
+        self._remember(words)
+        await self.act(Say(words, last=True))
+
+    def learn(self, answer: str | None) -> None:
+        """Take in the customer's answer, or that none came."""
+        self.asking = False
+        if answer:
+            news = f"{self.caller_name}, the customer, answered: {answer}\nTell the business."
+        else:
+            news = (
+                f"{self.caller_name} did not answer in time. Say you will check with them later, "
+                "and finish getting the quote for what the business can do."
+            )
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": f"[{news}]"}]})
+
+    async def respond(self) -> None:
+        """Speak after learning something, without having been spoken to."""
+        await self._think()
 
     async def opt_out(self) -> None:
         """They pressed 1. Written down as their words, so the review knows."""
@@ -394,7 +458,7 @@ class CallAgent:
                 thinking={"type": "disabled"},
                 output_config={"effort": "low"},
                 system=self.system + pressure,
-                tools=self.tools,
+                tools=self._tools(closing),
                 messages=self.messages,
             ) as stream:
                 async for text in stream.text_stream:
@@ -426,11 +490,26 @@ class CallAgent:
             await self.act(Say("", last=True))
         for call in calls:
             await self._use(call, refused)
-            if call.name == "accept_offer":
-                return  # Hanging up now would cut off their answer.
+            if call.name in ("accept_offer", "ask_customer"):
+                return  # Hanging up now would cut off the answer.
         # Never left to the model, which could go on asking.
         if closing and not any(call.name in ("end_call", "wait") for call in calls):
             await self.finish()
+
+    def _tools(self, closing: bool) -> list[dict]:
+        if self.order:
+            # Its terms are settled. Anything different needs a new approval.
+            return [*TOOLS, ACCEPT_OFFER]
+        time_left = WRAP_UP_SECONDS - (time.monotonic() - self.started)
+        if (
+            self.customer_is_watching
+            and not self.asking
+            and not closing
+            and self.questions_left
+            and time_left > QUESTION_SECONDS
+        ):
+            return [*TOOLS, ASK_CUSTOMER]
+        return TOOLS
 
     def _refusal(self, call: anthropic.types.ToolUseBlock) -> str | None:
         """Why an offer cannot be accepted. Checked here, so it never depends on the model."""
@@ -451,6 +530,18 @@ class CallAgent:
             await self.finish()
         elif call.name == "wait":
             await self.act(Wait())
+        elif call.name == "ask_customer":
+            question = str(call.input.get("question") or "The business needs your answer.")
+            options = call.input.get("options")
+            if not isinstance(options, list):
+                options = []
+            self.asking = True
+            self.questions_left -= 1
+            # Asked before it is said, because they can start talking while we say it.
+            await self.act(AskCustomer(question, [str(option)[:80] for option in options[:3]]))
+            hold = f"One moment, let me ask {self.caller_name}."
+            self._remember(hold)
+            await self.act(Say(hold, last=True))
         elif call.name == "accept_offer":
             if self._refusal(call):
                 if refused:
@@ -469,6 +560,8 @@ class CallAgent:
                 await self.act(PressKeys(digits))
 
     def _result(self, call: anthropic.types.ToolUseBlock) -> str:
+        if call.name == "ask_customer":
+            return "Asked. Until the answer comes, settle nothing with the business."
         if call.name != "accept_offer":
             return "Done."
         # If they start talking first, the words are never said and it has to be called again.

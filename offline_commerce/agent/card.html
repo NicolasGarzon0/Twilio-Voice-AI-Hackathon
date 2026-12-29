@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Live calls</title>
+    <style>
+      /* Claude sends its own values for most of these. The fallbacks match its light and dark. */
+      :root {
+        color-scheme: light dark;
+        --text: var(--color-text-primary, light-dark(#141413, #faf9f5));
+        --soft: var(--color-text-secondary, light-dark(#3d3d3a, #c2c0b6));
+        --faint: var(--color-text-tertiary, light-dark(#73726c, #9c9a92));
+        --line: var(--color-border-tertiary, light-dark(#1f1e1d26, #dedcd126));
+        --edge: var(--color-border-primary, light-dark(#1f1e1d66, #dedcd166));
+        --alarm: var(--color-text-danger, light-dark(#7f2c28, #ee8884));
+        --leaf: light-dark(#0b6b34, #45cf5f);
+        --on-leaf: light-dark(#ffffff, #06351d);
+        --mint: light-dark(#e6fae2, #12402380);
+        --sprout: #45cf5f;
+        --ink: #06351d;
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body {
+        margin: 0;
+        padding: 16px;
+        color: var(--text);
+        background: transparent;
+        font: 400 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      }
+      h1, h2, p, ul, dl, dd { margin: 0; padding: 0; }
+      h1 { font-size: 16px; font-weight: 600; text-wrap: balance; }
+      h2 { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+      .caption { color: var(--faint); font-size: 12px; }
+      .soft { color: var(--soft); }
+      .problem { color: var(--alarm); }
+
+      .call { display: grid; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+      .call:last-child { border-bottom: 0; padding-bottom: 0; }
+      #after { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+      #notice:not(:empty) { margin-top: 8px; }
+      .head { display: flex; align-items: center; gap: 12px; }
+      .head > div { flex: 1; min-width: 0; }
+      .state { display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--soft); }
+      .state time { font-variant-numeric: tabular-nums; }
+      .live .state { color: var(--leaf); font-weight: 600; }
+
+      /* The shop's face shows how the call is going. */
+      .face { width: 40px; height: 40px; flex: none; }
+      .live .mouth { animation: talk 0.5s ease-in-out infinite alternate; transform-origin: 20px 30px; }
+      .ringing .face { animation: ring 1.2s ease-in-out infinite; }
+      @keyframes talk { from { transform: scaleY(0.35); } }
+      @keyframes ring { 0%, 50%, 100% { rotate: 0deg; } 10%, 30% { rotate: 7deg; } 20%, 40% { rotate: -7deg; } }
+      @media (prefers-reduced-motion: reduce) { .face, .mouth { animation: none !important; } }
+
+      .lines { list-style: none; display: grid; gap: 8px; }
+      .lines li { display: grid; grid-template-columns: 56px 1fr; gap: 8px; overflow-wrap: anywhere; }
+      .lines span { color: var(--faint); font-size: 12px; line-height: 20px; }
+      .lines .agent p { color: var(--soft); }
+
+      .question, .confirm { display: grid; gap: 12px; padding: 16px; border-radius: 12px; background: var(--mint); }
+      .question > p:first-child { font-size: 16px; font-weight: 600; }
+      .confirm label { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+      .confirm input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--leaf); }
+
+      .price { font-size: 24px; font-weight: 600; line-height: 1.2; }
+      dl { display: grid; grid-template-columns: 88px 1fr; gap: 4px 8px; margin-top: 8px; }
+      dl + .next, p + .next { margin-top: 8px; }
+      dt { color: var(--faint); }
+      dd { overflow-wrap: anywhere; }
+
+      .row { display: flex; flex-wrap: wrap; gap: 8px; }
+      button, input[type="text"], input[type="number"] {
+        min-height: 44px;
+        padding: 8px 16px;
+        color: inherit;
+        font: inherit;
+        border: 1px solid var(--edge);
+        border-radius: 10px;
+        background: transparent;
+      }
+      button { font-weight: 500; cursor: pointer; }
+      button.main { color: var(--on-leaf); background: var(--leaf); border-color: transparent; }
+      button.stop { color: var(--alarm); }
+      button.link { min-height: 32px; padding: 0; border: 0; color: var(--faint); font-size: 12px; text-decoration: underline; justify-self: start; }
+      button:disabled { opacity: 0.55; cursor: default; }
+      input[type="text"] { flex: 1 1 160px; min-width: 0; }
+      input[type="number"] { width: 120px; }
+      :focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <h1 id="title">Starting the calls</h1>
+    <p id="suggestion" class="soft" hidden></p>
+    <main id="calls"></main>
+    <div id="planned" hidden></div>
+    <div id="after" class="row" hidden></div>
+    <p id="notice" class="caption" role="status"></p>
+
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+
+      // ---- Talking to Claude: JSON-RPC over postMessage, as the MCP Apps specification says ----
+
+      const waiting = new Map();
+      const listeners = {};
+      let lastId = 0;
+
+      const post = (message) => window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+      const notify = (method, params = {}) => post({ method, params });
+      const ask = (method, params) =>
+        new Promise((resolve, reject) => {
+          waiting.set(++lastId, { resolve, reject });
+          post({ id: lastId, method, params });
+        });
+
+      window.addEventListener("message", ({ source, data }) => {
+        if (source !== window.parent || data?.jsonrpc !== "2.0") return;
+        if (data.method && data.id !== undefined) {
+          if (data.method === "ui/resource-teardown") stopped = true;
+          const known = ["ping", "ui/resource-teardown"].includes(data.method);
+          post({ id: data.id, ...(known ? { result: {} } : { error: { code: -32601, message: "Method not found" } }) });
+        } else if (data.method) {
+          listeners[data.method]?.(data.params ?? {});
+        } else if (waiting.has(data.id)) {
+          const { resolve, reject } = waiting.get(data.id);
+          waiting.delete(data.id);
+          data.error ? reject(new Error(data.error.message)) : resolve(data.result);
+        }
+      });
+
+      const textOf = (result) => (result?.content ?? []).map((block) => block.text ?? "").join("\n");
+
+      // Claude gives the structured result to the page. The text is the same thing as JSON.
+      function dataOf(result) {
+        if (result?.isError) throw new Error(textOf(result) || "That did not work. Try again.");
+        if (result?.structuredContent) return result.structuredContent;
+        try {
+          return JSON.parse(textOf(result));
+        } catch {
+          return {};
+        }
+      }
+
+      const callTool = async (name, args) => dataOf(await ask("tools/call", { name, arguments: args }));
+
+      function applyContext({ theme, styles, safeAreaInsets: safe }) {
+        if (theme) document.documentElement.style.colorScheme = theme;
+        for (const [name, value] of Object.entries(styles?.variables ?? {})) {
+          if (value) document.documentElement.style.setProperty(name, value);
+        }
+        if (styles?.css?.fonts && !$("fonts")) {
+          document.head.append(make("style", { id: "fonts" }, styles.css.fonts));
+        }
+        if (safe) {
+          document.body.style.padding = ["top", "right", "bottom", "left"]
+            .map((side) => `${16 + (safe[side] ?? 0)}px`)
+            .join(" ");
+        }
+      }
+
+      // ---- Small helpers for drawing ----
+
+      function make(tag, props = {}, ...children) {
+        const element = Object.assign(document.createElement(tag), props);
+        element.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
+        return element;
+      }
+
+      // Redraws only when what it shows has changed, so typing and focus survive an update.
+      function draw(element, key, build) {
+        const wanted = JSON.stringify(key);
+        if (element.shown === wanted) return;
+        element.shown = wanted;
+        const built = build();
+        element.replaceChildren(...built);
+        element.hidden = built.length === 0;
+      }
+
+      const dollars = (amount) =>
+        amount.toLocaleString("en-US", { style: "currency", currency: "USD" }).replace(/\.00$/, "");
+      const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+      const FACES = {
+        // Ours, never from a business, so it is safe as markup.
+        open: '<circle cx="14" cy="21" r="3.2" fill="#fff"/><circle cx="26" cy="21" r="3.2" fill="#fff"/><circle cx="14.5" cy="21.5" r="1.6"/><circle cx="26.5" cy="21.5" r="1.6"/><ellipse class="mouth" cx="20" cy="30" rx="4" ry="3"/>',
+        happy: '<circle cx="14" cy="21" r="3.2" fill="#fff"/><circle cx="26" cy="21" r="3.2" fill="#fff"/><circle cx="14.5" cy="21.5" r="1.6"/><circle cx="26.5" cy="21.5" r="1.6"/><path d="M14 27q6 7 12 0z"/>',
+        shut: '<path d="M11 21h6M23 21h6M16 30h8" stroke="#06351d" stroke-width="2" stroke-linecap="round"/>',
+      };
+      function face(mood) {
+        const holder = make("div");
+        holder.innerHTML = `<svg class="face" viewBox="0 0 40 40" fill="#06351d" aria-hidden="true"><path d="M5 12h30v22a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#45cf5f"/><path d="M3 4h34l1 8a4 4 0 0 1-7 2 4 4 0 0 1-7 0 5 5 0 0 1-8 0 4 4 0 0 1-7 0 4 4 0 0 1-7-2z" fill="#0b6b34"/>${FACES[mood]}</svg>`;
+        return holder.firstChild;
+      }
+
+      // ---- The state, and what it looks like ----
+
+      const STATES = { queued: "Ringing", active: "On the call", reviewing: "Writing up the result" };
+      const OUTCOMES = {
+        quoted: "Quote received",
+        unavailable: "Cannot do it",
+        follow_up: "Needs a follow up",
+        declined: "Did not want to talk",
+        wrong_number: "Wrong number",
+        voicemail: "Reached voicemail",
+        no_answer: "No answer",
+        failed: "The call failed",
+        cancelled: "Cancelled",
+        ordered: "Ordered",
+        changed: "Not ordered, the terms changed",
+        unclear: "Unclear. Ask the shop if it has the order",
+      };
+      const GOOD = ["quoted", "ordered", "changed"];
+
+      let request = null; // What watch_request last said.
+      let requestId = null;
+      let isOrderCard = false;
+      let stopped = false;
+      let timer = 0;
+      let misses = 0;
+      const sections = new Map(); // By contact id: the parts of the page that show a call.
+      const local = new Map(); // By contact id: what the person opened or was told here.
+      const started = new Map(); // By contact id: when its clock began.
+
+      const mine = (id) => {
+        if (!local.has(id)) local.set(id, { open: false, confirming: false, busy: false, note: "" });
+        return local.get(id);
+      };
+
+      function label(call) {
+        if (call.status !== "finished") return STATES[call.status] ?? words(call.status);
+        return OUTCOMES[call.outcome] ?? words(call.outcome ?? "finished");
+      }
+      const words = (code) => (code[0].toUpperCase() + code.slice(1)).replaceAll("_", " ");
+
+      function section(id, isOrder) {
+        if (!sections.has(id)) {
+          const parts = {};
+          const names = ["head", "question", "result", "said", "actions", "note"];
+          for (const name of names) {
+            parts[name] = make("div", { className: name, hidden: true });
+          }
+          parts.question.setAttribute("role", "alert");
+          parts.note.setAttribute("role", "status");
+          parts.actions.className = "";
+          parts.all = make("section", { className: "call" }, ...names.map((name) => parts[name]));
+          sections.set(id, parts);
+          // An order is what the person is waiting for, so it goes above the quotes.
+          if (isOrder) $("calls").prepend(parts.all);
+          else $("calls").append(parts.all);
+        }
+        return sections.get(id);
+      }
+
+      function render() {
+        if (!request) return;
+        draw($("title"), request.item, () => [words(request.item)]);
+        draw($("suggestion"), request.suggestion, () => (request.suggestion ? [request.suggestion] : []));
+        request.calls.forEach(renderCall);
+        draw($("planned"), request.planned, () => request.planned.map(plannedLine));
+        renderAfter();
+      }
+
+      function plannedLine(plan) {
+        const time = new Date(plan.call_at).toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" });
+        const what = plan.is_retry ? "will be called again" : plan.is_order ? "will be called to place the order" : "will be called";
+        const why = plan.is_retry ? "" : " It is likely closed now.";
+        return make("p", { className: "caption" }, `${plan.business} ${what} ${time}.${why}`);
+      }
+
+      function renderCall(call) {
+        const id = call.contact_id;
+        const parts = section(id, call.approved_price !== null);
+        const me = mine(id);
+        const live = call.status === "active";
+        parts.all.className = `call ${live ? "live" : call.status === "queued" ? "ringing" : ""}`;
+        const mood = call.status !== "finished" ? "open" : GOOD.includes(call.outcome) ? "happy" : "shut";
+
+        draw(parts.head, [call.business, call.is_rehearsal, call.approved_price, label(call), live, mood], () => [
+          face(mood),
+          make(
+            "div",
+            {},
+            make("h2", {}, call.business),
+            make(
+              "p",
+              { className: "state" },
+              make("span", {}, label(call)),
+              live && make("time", { id: `clock-${id}` }),
+            ),
+            (call.is_rehearsal || call.approved_price !== null) &&
+              make(
+                "p",
+                { className: "caption" },
+                [
+                  call.approved_price !== null && `Order call, up to ${dollars(call.approved_price)}`,
+                  call.is_rehearsal && "Test call, not the real shop",
+                ]
+                  .filter(Boolean)
+                  .join(". "),
+              ),
+          ),
+        ]);
+
+        draw(parts.question, call.question, () => (call.question ? questionParts(call.question, id) : []));
+        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome, call.next_step], () => resultParts(call));
+
+        const shownLines = me.open ? call.lines : live ? call.lines.slice(-4) : [];
+        draw(parts.said, [shownLines, call.lines.length, me.open], () => lineParts(call, shownLines, me));
+        draw(parts.actions, [call.status, call.can_order, call.quote, me.confirming, me.busy], () => actionParts(call, me));
+        draw(parts.note, me.note, () => (me.note ? [make("p", { className: "problem" }, me.note)] : []));
+      }
+
+      function questionParts(question, id) {
+        const send = async (answer) => {
+          if (!answer.trim()) return;
+          controls.forEach((control) => (control.disabled = true));
+          status.textContent = "Passing it on";
+          try {
+            await callTool("answer_question", { question_id: question.question_id, answer });
+            status.textContent = "Sent. The agent is telling the shop.";
+          } catch (error) {
+            status.textContent = error.message;
+            controls.forEach((control) => (control.disabled = false));
+          }
+          soon();
+        };
+        const input = make("input", { type: "text", maxLength: 300, placeholder: "Or write an answer" });
+        input.setAttribute("aria-label", "Your answer");
+        const options = question.options.map((option) => make("button", { onclick: () => send(option) }, option));
+        const submit = make("button", { className: "main" }, "Send");
+        const controls = [...options, input, submit];
+        const status = make("p", { className: "caption" }, "The shop is waiting on the line. You have about 40 seconds.");
+        const form = make("form", { className: "row" }, input, submit);
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          send(input.value);
+        };
+        return [make("p", {}, question.body), options.length > 0 && make("div", { className: "row" }, ...options), form, status].filter(Boolean);
+      }
+
+      function resultParts(call) {
+        if (call.status !== "finished") return [];
+        const quote = call.quote;
+        const facts = [
+          ["Price notes", quote?.price_details],
+          ["Ready", quote?.ready_by],
+          ["Deposit", quote?.deposit],
+          ["Conditions", quote?.conditions],
+          ["Confirmation", call.confirmation],
+        ].filter(([, value]) => value);
+        return [
+          quote && quote.price !== null && make("p", { className: "price" }, dollars(quote.price)),
+          call.summary && make("p", {}, call.summary),
+          facts.length > 0 && make("dl", {}, ...facts.flatMap(([name, value]) => [make("dt", {}, name), make("dd", {}, value)])),
+          // An offer already has its next step as a button.
+          call.next_step && !call.can_order && make("p", { className: "soft next" }, call.next_step),
+        ].filter(Boolean);
+      }
+
+      function lineParts(call, lines, me) {
+        if (call.lines.length === 0) return [];
+        const toggle = () => {
+          me.open = !me.open;
+          render();
+        };
+        const hidden = call.lines.length - lines.length;
+        return [
+          (hidden > 0 || me.open) &&
+            make(
+              "button",
+              { className: "link", onclick: toggle },
+              me.open ? "Show less" : lines.length ? `Show ${hidden} earlier` : "Show the conversation",
+            ),
+          lines.length > 0 &&
+            make(
+              "ul",
+              { className: "lines" },
+              ...lines.map((line) =>
+                make("li", { className: line.speaker }, make("span", {}, line.speaker === "agent" ? "Agent" : "Shop"), make("p", {}, line.body)),
+              ),
+            ),
+        ].filter(Boolean);
+      }
+
+      function actionParts(call, me) {
+        if (["queued", "active"].includes(call.status)) {
+          const stop = make("button", { className: "stop", disabled: me.busy }, me.busy ? "Hanging up" : "Hang up");
+          stop.onclick = () => act(call, "hang_up_call", { contact_id: call.contact_id });
+          return [stop];
+        }
+        if (!call.can_order) return [];
+        const price = call.quote.price;
+        if (!me.confirming) {
+          const approve = make("button", { className: "main" }, price === null ? "Approve order" : `Approve order at ${dollars(price)}`);
+          approve.onclick = () => {
+            me.confirming = true;
+            me.note = "";
+            render();
+          };
+          return [approve];
+        }
+
+        const most = make("input", { type: "number", min: 0, max: 100000, step: "0.01", required: true, disabled: me.busy });
+        const share = make("input", { type: "checkbox", disabled: me.busy });
+        const go = make("button", { className: "main", disabled: me.busy }, me.busy ? "Calling the shop" : "Call and order");
+        const back = make("button", { type: "button", disabled: me.busy }, "Back");
+        back.onclick = () => {
+          me.confirming = false;
+          render();
+        };
+        const form = make(
+          "form",
+          { className: "confirm" },
+          make(
+            "p",
+            {},
+            `The agent calls ${call.business} back and orders` +
+              (price === null ? "" : ` at ${dollars(price)}`) +
+              ". If the price or terms are different, it orders nothing and shows you the new ones. You pay the shop directly.",
+          ),
+          price === null && make("label", {}, "Most you will pay, in dollars", most),
+          make("label", {}, share, "Give the shop my phone number"),
+          make("div", { className: "row" }, go, back),
+        );
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          act(call, "approve_order", {
+            quote_id: call.quote.quote_id,
+            approved_price: price ?? Number(most.value),
+            share_phone: share.checked,
+          });
+        };
+        return [form];
+      }
+
+      async function act(call, tool, args) {
+        const me = mine(call.contact_id);
+        if (me.busy) return;
+        Object.assign(me, { busy: true, note: "" });
+        render();
+        try {
+          await callTool(tool, args);
+          me.confirming = false;
+          await refresh();
+        } catch (error) {
+          me.note = error.message;
+        }
+        me.busy = false;
+        render();
+        soon();
+      }
+
+      function renderAfter() {
+        const done = request.planned.length === 0 && request.calls.every((call) => call.status === "finished");
+        const quotes = request.calls.filter((call) => call.can_order).length;
+        draw($("after"), [done, quotes > 1], () => {
+          if (!done || request.calls.length === 0) return [];
+          const button = make("button", {}, quotes > 1 ? "Compare them in chat" : "Discuss this in chat");
+          button.onclick = async () => {
+            const text = quotes > 1 ? `Compare the quotes for ${request.item} and suggest one.` : `Look at how the call about ${request.item} went. What should I do next?`;
+            try {
+              const answer = await ask("ui/message", { role: "user", content: [{ type: "text", text }] });
+              $("notice").textContent = answer?.isError ? "Claude did not take the message. Ask in the chat instead." : "Continue in the chat.";
+            } catch {
+              $("notice").textContent = "Ask Claude about the results in the chat.";
+            }
+          };
+          return [button];
+        });
+      }
+
+      // Claude reads this with the person's next message, so it knows what happened here.
+      // It holds no words from a business. Those come from get_request, which marks them as such.
+      let told = "";
+      function tellClaude() {
+        const text =
+          `Live call card, request ${requestId}: ` +
+          request.calls
+            .map((call) => `${call.business}, ${call.approved_price === null ? "quote call" : "order call the user approved"}, ${label(call).toLowerCase()}`)
+            .join("; ") +
+          ". Use get_request for details. The user can approve an order on the card, so check there is none before placing one.";
+        if (text === told) return;
+        told = text;
+        ask("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {});
+      }
+
+      // ---- Following the calls ----
+
+      async function refresh() {
+        request = await callTool("watch_request", { request_id: requestId });
+        const now = performance.now();
+        for (const call of request.calls) {
+          if (call.seconds !== null && !started.has(call.contact_id)) started.set(call.contact_id, now - call.seconds * 1000);
+        }
+        render();
+        tick();
+        tellClaude();
+      }
+
+      async function follow() {
+        clearTimeout(timer);
+        if (stopped || !requestId) return;
+        try {
+          await refresh();
+          if (misses) $("notice").textContent = "";
+          misses = 0;
+        } catch {
+          misses += 1;
+          if (misses === 3) $("notice").textContent = "Lost touch with Ringaround. Trying again.";
+        }
+        clearTimeout(timer);
+        if (stopped) return;
+        const calls = request?.calls ?? [];
+        if (misses) timer = setTimeout(follow, Math.min(2000 * 2 ** misses, 30000));
+        else if (calls.some((call) => call.status in STATES)) timer = setTimeout(follow, 2000);
+        else if (request?.planned.length || calls.some((call) => call.status !== "finished")) timer = setTimeout(follow, 20000);
+      }
+
+      function soon() {
+        clearTimeout(timer);
+        timer = setTimeout(follow, 300);
+      }
+
+      function tick() {
+        for (const call of request?.calls ?? []) {
+          const shown = $(`clock-${call.contact_id}`);
+          if (shown && started.has(call.contact_id)) {
+            shown.textContent = clock(Math.floor((performance.now() - started.get(call.contact_id)) / 1000));
+          }
+        }
+      }
+      setInterval(tick, 1000);
+
+      // An order placed from the chat opens a second card for the same request. The first one
+      // steps aside, so there is one place to look.
+      function takeOver() {
+        try {
+          const channel = new BroadcastChannel(`ringaround-${requestId}`);
+          channel.onmessage = ({ data }) => {
+            if (data === "order" && !isOrderCard) {
+              stopped = true;
+              clearTimeout(timer);
+              $("calls").hidden = $("planned").hidden = $("after").hidden = true;
+              $("notice").textContent = "This continues in the newer card below.";
+            } else if (data === "hello" && isOrderCard) channel.postMessage("order");
+          };
+          channel.postMessage(isOrderCard ? "order" : "hello");
+        } catch {
+          // Without it, both cards simply stay live.
+        }
+      }
+
+      listeners["ui/notifications/host-context-changed"] = applyContext;
+      listeners["ui/notifications/tool-cancelled"] = () => {
+        if (!requestId) $("title").textContent = "No calls were made";
+      };
+      listeners["ui/notifications/tool-result"] = (result) => {
+        let data = {};
+        try {
+          data = dataOf(result);
+        } catch {
+          // Claude explains the reason in the chat.
+        }
+        if (!data.request_id) {
+          $("title").textContent = "No calls were made";
+          return;
+        }
+        requestId = data.request_id;
+        isOrderCard = !data.contacting;
+        const refused = data.not_contacted ?? [];
+        if (refused.length) {
+          $("calls").before(
+            ...refused.map((shop) => make("p", { className: "caption" }, `${shop.business} was not called. ${shop.reason}`)),
+          );
+        }
+        takeOver();
+        follow();
+      };
+
+      function reportSize() {
+        const { height } = document.body.getBoundingClientRect();
+        notify("ui/notifications/size-changed", { width: Math.ceil(window.innerWidth), height: Math.ceil(height) });
+      }
+
+      ask("ui/initialize", {
+        appInfo: { name: "Ringaround live calls", version: "1.0.0" },
+        appCapabilities: { availableDisplayModes: ["inline"] },
+        protocolVersion: "2026-01-26",
+      }).then((host) => {
+        applyContext(host.hostContext ?? {});
+        notify("ui/notifications/initialized");
+        new ResizeObserver(reportSize).observe(document.body);
+      });
+    </script>
+  </body>
+</html>

@@ -66,8 +66,9 @@ Each guide has what to say and what you should see.
 | [Start here](testing/README.md) | What you need, and the limits of the demo |
 | [1. Connect and search](testing/1-connect-and-search.md) | Signing up, finding shops, deleting your account |
 | [2. Get a quote](testing/2-get-a-quote.md) | The first call, with a script for playing the shop |
-| [3. Place an order](testing/3-place-an-order.md) | Approving a quote, then changing or cancelling the order |
+| [3. Place an order](testing/3-place-an-order.md) | Approving a quote and the order call |
 | [4. Edge cases](testing/4-edge-cases.md) | New prices, missed calls, questions during a call and more |
+| [5. Follow up on an order](testing/5-follow-ups.md) | Changing, checking on and cancelling an order |
 
 ## How it works
 

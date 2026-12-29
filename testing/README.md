@@ -18,8 +18,9 @@ Do the first three in order. After that, pick what you like from the edge cases.
 | --- | --- | :---: |
 | [1. Connect and search](1-connect-and-search.md) | Signing up, finding shops, deleting your account | None |
 | [2. Get a quote](2-get-a-quote.md) | The first call, with a script for playing the shop | 1 |
-| [3. Place an order](3-place-an-order.md) | Approving a quote, the order call, and changing or cancelling the order | 1 to 5 |
+| [3. Place an order](3-place-an-order.md) | Approving a quote and the order call | 1 |
 | [4. Edge cases](4-edge-cases.md) | New prices, missed calls, questions during a call and more | 1 or 2 each |
+| [5. Follow up on an order](5-follow-ups.md) | Changing, checking on and cancelling an order | 1 each |
 
 ## Good to know
 

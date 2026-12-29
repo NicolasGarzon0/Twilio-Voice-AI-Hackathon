@@ -24,20 +24,6 @@ Your phone rings again.
 - The card says **Ordered**, with order number 27.
 - Nothing real was ordered and nobody has to be paid.
 
-## Follow up on the order
-
-Try these one at a time in the same chat. Your phone rings for each one, and you are still the shop.
-
-| Tell Claude | On the phone, say | What should happen |
-| --- | --- | --- |
-| "Can I pick up Saturday at 10 instead?" | "Sure, Saturday at 10 is fine." | The card says Order changed, ready Saturday at 10 |
-| "Is my order ready?" | "Not yet, it will be done by 9 tomorrow." | You get that answer, and the order stays the same |
-| "Cancel the order." | "There is a 10 dollar fee to cancel." | Nothing is cancelled. Claude tells you about the fee |
-| "The fee is fine, cancel it." | "Okay, it's cancelled." | The card says Order cancelled |
-
-Claude repeats what the agent will ask for and waits for your yes before a change or a cancellation.
-At most five of these calls go out for one order in 24 hours.
-
 ## Also try
 
 | Do this | What should happen |

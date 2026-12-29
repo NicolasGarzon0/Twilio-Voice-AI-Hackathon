@@ -146,11 +146,12 @@ Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
   that nobody confirmed in 24 hours, that person and that number get no more.
 - Before the first call, Twilio Lookup has to place the number in the United States or Canada.
   Other countries share the +1 prefix and can cost far more.
-- The server, its tools and every business it returns carry the label `(demo)`. Phone numbers and
-  emails are left out of the search results, and the instructions tell Claude never to suggest
-  contacting or paying the real shop.
+- The server, its tools and every business it returns carry the label `(demo)`. Phone numbers,
+  emails and street addresses are left out of the search results, and the instructions tell Claude
+  never to suggest contacting or paying the real shop.
 - Butterquill Bakery is made up, so the demo can be shown without a real business's name. Its
-  source is `made_up`, which the listings refresh leaves alone.
+  source is `made_up`, which the listings refresh leaves alone. It comes first in bakery searches,
+  whichever city they name.
 - Businesses with the source `demo` are numbers of ours, for tests.
 
 ## How an order works

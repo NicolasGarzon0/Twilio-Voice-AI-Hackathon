@@ -244,6 +244,7 @@
 
       function label(call) {
         if (call.order_cancelled) return "Ordered, then cancelled";
+        if (call.order_changed) return "Ordered, then changed";
         if (call.outcome === "settled") return SETTLED[call.follow_up];
         if (call.outcome === "not_settled") return "Not settled, the order stays as it was";
         if (call.is_rehearsal && call.outcome === "unclear") return "Unclear. Nothing real was ordered";
@@ -343,7 +344,7 @@
         ]);
 
         draw(parts.question, call.question, () => (call.question ? questionParts(call.question, id) : []));
-        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome, call.next_step, call.order_cancelled], () => resultParts(call));
+        draw(parts.result, [call.status, call.summary, call.quote, call.confirmation, call.outcome, call.next_step, call.order_cancelled, call.order_changed, call.ready_now], () => resultParts(call));
 
         const shownLines = me.open ? call.lines : live ? call.lines.slice(-4) : [];
         draw(parts.said, [shownLines, call.lines.length, me.open], () => lineParts(call, shownLines, me));
@@ -384,7 +385,8 @@
         const quote = call.quote;
         const facts = [
           ["Price notes", quote?.price_details],
-          ["Ready", quote?.ready_by],
+          // A later call can have moved it, and then the old time must not look valid.
+          ["Ready", call.order_cancelled ? null : (call.ready_now ?? quote?.ready_by)],
           ["Deposit", quote?.deposit],
           ["Conditions", quote?.conditions],
           ["Confirmation", call.confirmation],
@@ -392,7 +394,7 @@
         return [
           quote && quote.price !== null && make("p", { className: "price" }, dollars(quote.price)),
           quote?.offered_instead && make("p", { className: "instead" }, `Offers instead: ${quote.offered_instead}`),
-          call.summary && make("p", {}, call.summary),
+          call.summary && !call.order_changed && make("p", {}, call.summary),
           ...stepParts(call),
           facts.length > 0 && make("dl", {}, ...facts.flatMap(([name, value]) => [make("dt", {}, name), make("dd", {}, value)])),
           // An offer has its next step as a button, and what the shop asked for is listed above.

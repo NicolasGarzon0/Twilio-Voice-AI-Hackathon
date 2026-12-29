@@ -70,7 +70,9 @@ class Review(BaseModel):
             "no_answer: nobody useful was reached."
         )
     )
-    summary: str = Field(description="One or two sentences for the customer")
+    summary: str = Field(
+        description="One or two sentences to the customer, who is 'you' and never he or she"
+    )
     offered_instead: str | None = Field(
         description=(
             "What they offer when it is not the item in the request, as a short phrase that names "
@@ -86,7 +88,12 @@ class Review(BaseModel):
             "the time they gave"
         )
     )
-    conditions: str | None = Field(description="Deposits, minimums, pickup only and so on")
+    conditions: str | None = Field(
+        description=(
+            "Deposits, minimums, pickup only and so on. Leave out the ready time, which has its "
+            "own field"
+        )
+    )
     deposit: str | None = Field(
         description=(
             "Only the deposit, which belongs in conditions too. 'None' if they said there is "
@@ -179,7 +186,10 @@ class OrderReview(Review):
         )
     )
     confirmation: str | None = Field(
-        description="Order number, name on the order and pickup instructions, if ordered"
+        description=(
+            "Order number, name on the order and pickup instructions, if ordered. Leave out the "
+            "ready time, which can still change and has its own field"
+        )
     )
 
 
@@ -221,17 +231,17 @@ class FollowUpReview(BaseModel):
         "settled", "not_settled", "declined", "wrong_number", "voicemail", "no_answer"
     ] = Field(
         description=(
-            "settled: the business clearly said that it made exactly the change that was asked, "
-            "or cancelled the order, or said how the order is coming along. not_settled: it "
-            "refused, wants a fee or something else first, does not know, or the call ended "
-            "before it was clear. declined: would not talk to us. wrong_number: not this "
-            "business. voicemail: only a recording. no_answer: nobody useful was reached."
+            "settled: the business clearly agreed to exactly the change that was asked, or to "
+            "cancel the order, at no extra cost, or said how the order is coming along. "
+            "not_settled: it refused, wants a fee or something else first, does not know, or the "
+            "call ended before it was clear. declined: would not talk to us. wrong_number: not "
+            "this business. voicemail: only a recording. no_answer: nobody useful was reached."
         )
     )
     summary: str = Field(
         description=(
-            "One or two sentences for the customer. Say what the order is now, and any fee or "
-            "other condition the business named"
+            "One or two sentences to the customer, who is 'you' and never he or she. Say what the "
+            "order is now, and any fee or other condition the business named"
         )
     )
     has_order: bool | None = Field(

@@ -179,10 +179,24 @@ def test_people_cannot_read_each_others_profiles(server, connect, db):
     assert len(response.json()) == 1
 
 
-async def test_a_cake_search_shows_the_made_up_bakery(server, connect, db):
+async def test_a_bakery_search_starts_with_the_made_up_bakery(server, connect, db):
+    # A checked real bakery in the middle of Tempe is the hardest to beat.
+    db.execute(
+        """
+        insert into businesses (source, source_id, name, category, category_terms, address,
+          city_slug, lat, lon, confidence, verified_at, phones)
+        select 'demo', 'bakery', 'Tempe Bakery', 'bakery', 'bakery cake shop cupcake shop',
+          '1 Mill Ave', slug, lat, lon, 1, now(), '{+16025550101}'
+        from cities where slug = 'tempe-az'
+        """
+    )
     async with claude(server, connect()) as client:
-        terms = ["bakery", "cake shop", "dessert shop"]
-        result = await client.call_tool("search_businesses", {"terms": terms})
-        [bakery] = [b for b in result.structured_content["businesses"] if b["is_made_up"]]
-        assert bakery["name"] == "Butterquill Bakery (demo)"
-        assert not bakery["phones"] and not bakery["address"]
+        for more in ({}, {"city": "Tempe"}, {"city": "Tempe", "must_have": "phone"}):
+            for terms in (["bakery"], ["bakery", "cake shop", "dessert shop"], ["cupcakes"]):
+                result = await client.call_tool("search_businesses", {"terms": terms, **more})
+                made_up, real = result.structured_content["businesses"][:2]
+                assert made_up["name"] == "Butterquill Bakery (demo)" and made_up["is_made_up"]
+                assert made_up["city"] == more.get("city", "Phoenix")
+                assert made_up["distance_miles"] is None
+                assert real["name"] == "Tempe Bakery (demo)"
+                assert real["address"] is None and real["phones"] == []

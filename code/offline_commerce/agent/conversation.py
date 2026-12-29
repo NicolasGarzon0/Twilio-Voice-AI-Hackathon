@@ -72,6 +72,7 @@ How to speak:
 - Do not repeat an answer back as you go, or thank them for each one.
 - Your introduction, that you are an AI assistant calling for {caller_name}, is spoken for
   you before your first words. If someone new picks up, introduce yourself again.
+- You do not know {caller_name}'s gender. Say {caller_name} or "they", never "he" or "she".
 - Never round an amount: half of $65 is $32.50. Never add "this" or "next" to a day.
 - To finish, thank them and call end_call in the same turn. Never say goodbye yourself, because
   a goodbye is said for you right after.
@@ -126,24 +127,28 @@ FOLLOW_UP_TASK = """\
 {goal}
 
 If they cannot find the order, help with the name {caller_name}, the item and the confirmation
-above. Before you finish, say in one short sentence what was settled, or that the order stays as it
-is, and ask if you have it right."""
+above.
+
+Read the result back once, in one short sentence: what was settled, or that the order stays as
+it is. Ask if you have it right. Their yes ends the call, so thank them and finish. Never ask them
+to confirm the same thing again, even in other words. If they correct you, repeat only that part."""
 
 GOALS = {
     "change": """\
 What {caller_name} wants to change: {message}
 
-Ask if they can do that, and if it changes the price or anything else. If they can at no extra
-cost, ask them to make the change, and wait until they say it is made. If it costs more, or they
-offer something else, do not accept it. Get the details and say you will ask {caller_name}. The
-order stays as it is until then.""",
+Ask them to make that change, and if it costs anything extra, in one question. A yes means it is
+made, so go straight to reading it back, with "at no extra cost" if they did not mention the price.
+Never ask them to make the change a second time, or if it is made. If it costs more, or they offer
+something else, do not accept it. Get the details and say you will ask {caller_name}. The order
+stays as it is until then.""",
     "cancel": """\
 {caller_name} wants to cancel this order. {message}
 
 First ask if it can still be cancelled, and if that costs anything, such as a fee or a deposit they
-keep. If it costs nothing, ask them to cancel it, and wait until they say it is cancelled. If it
-does cost something, do not cancel. Say you will ask {caller_name}, and that the order stays as it
-is until then.""",
+keep. If it costs nothing, read back that the order is cancelled at no cost, which also tells them
+to go ahead. If it does cost something, do not cancel. Say you will ask {caller_name}, and that the
+order stays as it is until then.""",
     "check": """\
 {caller_name} wants to know how this order is coming along. {message}
 
@@ -200,6 +205,11 @@ LAST_QUESTION = """
 
 You can ask one more question on this call, so make it the one that checks your notes."""
 
+READ_BACK_DONE = """
+
+You already read the result back. If they said yes to it, thank them and call end_call now. Ask
+again only about a part they corrected."""
+
 CLOSING = """
 
 The call ends after this turn. Ask nothing more. If something is unclear, say that {caller_name}
@@ -217,6 +227,13 @@ TOPICS = {
     "the price": r"\bprice|\bcosts?\b|\btotal\b|how much",
     "when it is ready": r"\bready\b|what (time|day)",
 }
+# A question that checks what was settled.
+READ_BACK = re.compile(
+    r"\b(is|was) (that|this) (right|correct)"
+    r"|(have|got|get) (it|that|this|everything|all that) right"
+    r"|\bconfirm (that )?(the|this|your) (change|cancell)|\bto confirm\b|, (right|correct)\?",
+    re.IGNORECASE,
+)
 STILL_THERE = "Hello, are you still there?"
 
 # The transcription hardly ever gets Zelle right, and the model tends to repeat what it wrote.
@@ -401,6 +418,8 @@ class CallAgent:
         self.caller_name = brief.caller_name
         # A long request is explained in the next turn instead.
         item = brief.wanted if len(brief.wanted) <= 80 else "something a customer needs"
+        # "a quote for A dozen cupcakes" would be read aloud as it is written.
+        item = re.sub(r"^(An?|The|Some|One) ", lambda word: word[0].lower(), item)
         kind = "an order" if brief.order else "the order" if brief.follow_up else "a quote"
         purpose = f"{kind} for {item}"
         if brief.they_called:
@@ -485,6 +504,9 @@ class CallAgent:
         self.client = claude.client(timeout=8, max_retries=1)
         self.started = time.monotonic()
         self.last_line: Line | None = None
+        # When they last said something that we have not answered, and how long an answer took.
+        self.heard_at: float | None = None
+        self.wait_ms: int | None = None
         # The API wants the other side to go first, and on a silent line we do.
         self.messages: list[dict] = [{"role": "user", "content": "(The call is answered.)"}]
         for line in so_far:
@@ -495,6 +517,7 @@ class CallAgent:
     def note(self, words: str) -> None:
         """Take in something said on the other end. `answer` responds to it."""
         self.record(Line("business", words))
+        self.heard_at = time.monotonic()
         self.messages.append({"role": "user", "content": [{"type": "text", "text": words}]})
         if self.conversing or self.voicemail:
             return
@@ -566,6 +589,7 @@ class CallAgent:
     def learn(self, answer: str | None) -> None:
         """Take in the customer's answer, or that none came."""
         self.asking = False
+        self.heard_at = None  # What comes next answers the customer, not the business.
         if answer:
             news = f"{self.caller_name}, the customer, answered: {answer}\nTell the business."
         else:
@@ -648,6 +672,8 @@ class CallAgent:
             notes += ASKED_ENOUGH.format(
                 topics=" and ".join(worn_out), caller_name=self.caller_name
             )
+        if self.is_follow_up and any(READ_BACK.search(q) for q in asked):
+            notes += READ_BACK_DONE
         if len(asked) == MAX_QUESTIONS - 1:
             notes += LAST_QUESTION
         elif elapsed > HURRY_SECONDS:
@@ -683,6 +709,9 @@ class CallAgent:
                     parted = parted or bool(GOODBYE.search(held))
                     *words, held = re.split(r"(?<=\s)(?=\S)", GOODBYE.sub("", held))
                     if ready := "".join(words):
+                        if self.heard_at is not None:
+                            self.wait_ms = round((time.monotonic() - self.heard_at) * 1000)
+                            self.heard_at = None
                         said += ready
                         await self.act(Say(ready))
                 if held.strip():
@@ -801,7 +830,8 @@ class CallAgent:
         content: list[dict] = []
         if said.strip():
             content.append({"type": "text", "text": said.strip()})
-            self.last_line = Line("agent", said.strip())
+            self.last_line = Line("agent", said.strip(), wait_ms=self.wait_ms)
+            self.heard_at = self.wait_ms = None
             self.record(self.last_line)
         content += [
             {"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}

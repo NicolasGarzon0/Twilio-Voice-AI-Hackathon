@@ -31,6 +31,8 @@ class Line:
     body: str
     id: str = field(default_factory=lambda: str(uuid4()))
     created_at: str = field(default_factory=now)
+    # From the business's last words to the first word of our answer, as our server sees it.
+    wait_ms: int | None = None
 
 
 async def request(method: str, path: str, *, prefer: str = "", **kwargs: Any) -> list[dict]:

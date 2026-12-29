@@ -325,6 +325,9 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
         [result] = status["contacts"]
         assert (result["business"], result["outcome"]) == ("Vendor (demo)", "quoted")
         assert result["quote"]["price"] == 40
+        # Only what the model answered has a time, not the fixed introduction.
+        waits = [said["wait_ms"] for said in result["transcript"]]
+        assert waits[0] is None and any(wait is not None and wait >= 0 for wait in waits)
         assert [said["speaker"] for said in result["transcript"]] == [
             "business", "agent", "business", "agent", "business", "agent", "agent"
         ]  # fmt: skip

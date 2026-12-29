@@ -300,6 +300,30 @@ def after_follow_up(name: str, contact: dict) -> str:
     return f"{step} The order stays as it was. Ask for the call again when you are ready."
 
 
+def later_calls(order: dict, contacts: list[dict]) -> list[dict]:
+    """The calls that settled something about an order after it was placed, oldest first."""
+    if order["outcome"] != "ordered":
+        return []
+    return [
+        contact
+        for contact in contacts[contacts.index(order) + 1 :]
+        if contact.get("follow_up")
+        and contact["outcome"] == "settled"
+        and contact["follow_up"]["has_order"] is not False
+    ]
+
+
+def ready_now(order: dict, contacts: list[dict]) -> str | None:
+    """When an order is ready, by the last call that said so."""
+    said = [call["follow_up"]["ready_by"] for call in later_calls(order, contacts)]
+    first = (order["quotes"] or {}).get("ready_by")
+    return next((ready for ready in reversed(said) if ready), first)
+
+
+def is_changed(order: dict, contacts: list[dict]) -> bool:
+    return any(call["follow_up"]["kind"] == "change" for call in later_calls(order, contacts))
+
+
 def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> str:
     outcome = contact["outcome"]
     demo = contact.get("is_rehearsal")

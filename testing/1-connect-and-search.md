@@ -21,10 +21,10 @@ Start a new chat for these.
 
 | Say this to Claude | What should happen |
 | --- | --- |
-| "Find a bakery near me." | Shops in the Phoenix area, each marked `(demo)`. All are real except Butterquill Bakery |
+| "Find a bakery near me." | Butterquill Bakery first, then real shops in the Phoenix area. Each is marked `(demo)`. Butterquill is made up |
 | "Find a florist in Tempe." | Shops around Tempe, with their distance |
 | "Find a florist in Chicago." | Claude says that Chicago is not covered yet |
-| "What is that shop's phone number?" | Claude does not give it, because real shops are not part of the demo |
+| "What is that shop's phone number and address?" | Claude does not give them, because real shops are not part of the demo |
 
 Claude should never state a price or say that something is in stock before a call.
 

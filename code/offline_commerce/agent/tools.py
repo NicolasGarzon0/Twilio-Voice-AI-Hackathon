@@ -380,6 +380,11 @@ async def ask_another_business(
         raise ToolError("A call for this request is still going on. Wait for that to finish.")
     if any(c["outcome"] in ("ordered", "unclear") for c in asked["contacts"]):
         raise ToolError("This was already ordered. To buy something else, use request_quotes.")
+    # A new request counts toward the daily limit. Asking again here would not.
+    if any(c["business_id"] == str(business_id) for c in asked["contacts"]):
+        raise ToolError(
+            "This business was already asked for this request. To ask it again, use request_quotes."
+        )
     [profile] = await database.request(
         "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "phone"}
     )
@@ -427,8 +432,8 @@ def play_along(business: str, number: str) -> str:
 
 
 async def start(request: dict, business: dict, own_phone: str) -> Started | Planned | NotContacted:
-    # Demo vendors are numbers of ours.
-    rehearsal = business["source"] == "demo" or not settings.contact_real_businesses
+    # Demo vendors are numbers of ours, and a made up business has none.
+    rehearsal = business["source"] != "overture" or not settings.contact_real_businesses
     name = shown_name(business["name"], rehearsal)
     if not business["is_active"] or business["website_status"] in BAD_WEBSITES:
         return NotContacted(business=name, reason="This listing looks closed or out of date.")

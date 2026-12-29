@@ -149,6 +149,8 @@ Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
 - The server, its tools and every business it returns carry the label `(demo)`. Phone numbers and
   emails are left out of the search results, and the instructions tell Claude never to suggest
   contacting or paying the real shop.
+- Butterquill Bakery is made up, so the demo can be shown without a real business's name. Its
+  source is `made_up`, which the listings refresh leaves alone.
 - Businesses with the source `demo` are numbers of ours, for tests.
 
 ## How an order works
@@ -194,7 +196,7 @@ message. Pressing 1 stops our calls in both cases.
 - 8 AM to 8 PM in the business's time zone, and twice per number in 24 hours at most. A call that
   places an order does not count against the twice.
 - 10 quotes per person in 24 hours. Retries, callbacks and orders do not count.
-- 20 calls overall in 24 hours, of any kind, which caps a day near $7.
+- No limit on calls overall. What is left on the Twilio account is what stops them.
 - A quote can be ordered for 7 days.
 - Pressing 1 when calling back, or asking during a call, blocks a number for good.
 

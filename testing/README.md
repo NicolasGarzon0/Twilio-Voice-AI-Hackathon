@@ -1,8 +1,8 @@
 # Testing Ringaround
 
-Ringaround is in demo mode. Search shows real shops, but no real shop is ever called. **Every call
-rings your own phone, and you play the shop.** You can make up the price, the pickup time and
-everything else.
+Ringaround is in demo mode. Search shows real shops and one made up bakery, Butterquill Bakery, but
+no real shop is ever called. **Every call rings your own phone, and you play the shop.** You can make
+up the price, the pickup time and everything else.
 
 ## What you need
 
@@ -29,7 +29,7 @@ Do the first three in order. After that, pick what you like from the edge cases.
   when you call that number and hear a menu. Skip both if you want to keep testing.
 - One shop at a time, because they all ring your phone. To compare, ask for
   another shop after the first call.
-- 10 quotes per person and 20 calls for everyone in 24 hours. If the day is full, Claude says so.
+- 10 quotes per person in 24 hours. After that, Claude says when you can ask again.
 - After three calls where nobody pressed 1, there are no more for 24 hours.
 - Shops are in the Phoenix area. Your phone can be anywhere in the United States or Canada.
 

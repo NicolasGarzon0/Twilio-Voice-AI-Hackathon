@@ -22,6 +22,7 @@ from test_agent import (  # noqa: F401
     say,
     shops,
     twilio,
+    until,
 )
 
 from offline_commerce.agent import store, voice
@@ -39,15 +40,6 @@ async def watch(client, request, **options):
     return result.structured_content
 
 
-async def until(check):
-    """Wait for something the server does in the background."""
-    for _ in range(100):
-        if found := await check():
-            return found
-        await asyncio.sleep(0.1)
-    raise AssertionError("It never happened")
-
-
 @asynccontextmanager
 async def watched_call(client, twilio, claude, shop, *, watching=True):
     """A quote call that got past the introduction, with the card open or not."""
@@ -62,9 +54,9 @@ async def watched_call(client, twilio, claude, shop, *, watching=True):
         yield request, call, line
 
 
-async def question_on_card(client, request):
+async def question_on_card(client, request, call=0):
     async def look():
-        return (await watch(client, request))["calls"][0]["question"]
+        return (await watch(client, request))["calls"][call]["question"]
 
     return await until(look)
 
@@ -341,9 +333,9 @@ async def test_a_shop_that_calls_back_can_put_a_question_on_the_card(
             claude.script = [("", QUESTION), "Vanilla is fine."]
             await say(line, "We only have vanilla.")
             await listen(line)
-            card = await watch(client, request)
-            newest = card["calls"][-1]
-            assert newest["they_called"] and newest["question"]["options"] == ["Yes", "No"]
+            assert (await question_on_card(client, request, -1))["options"] == ["Yes", "No"]
+            newest = (await watch(client, request))["calls"][-1]
+            assert newest["they_called"]
             question = {"question_id": newest["question"]["question_id"], "answer": "Yes"}
             await client.call_tool("answer_question", question)
             assert await listen(line) == "Vanilla is fine."

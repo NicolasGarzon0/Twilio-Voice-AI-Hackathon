@@ -258,6 +258,15 @@ async def listen(line):
             return said
 
 
+async def until(check):
+    """Wait for something the server does in the background."""
+    for _ in range(100):
+        if found := await check():
+            return found
+        await asyncio.sleep(0.1)
+    raise AssertionError("It never happened")
+
+
 def contact_of(call):
     return parse_qs(urlparse(call["Url"]).query)["contact"][0]
 
@@ -378,6 +387,8 @@ async def test_quotes_come_back_compared(server, connect, shops, twilio, claude,
                     await ask_another(client, request, shops["Listing"])
             claude.script = [{**REVIEW, **terms[call["To"]]}]
             await post(call["StatusCallback"], CallStatus="completed")
+        with pytest.raises(ToolError, match="already asked"):
+            await ask_another(client, request, shops["Vendor"])
         status = await results(client, request)
         offers = {offer["business"]: offer for offer in status["comparison"]["offers"]}
         assert offers["Vendor (demo)"]["over_budget_by"] == 10
@@ -400,6 +411,17 @@ async def test_quotes_come_back_compared(server, connect, shops, twilio, claude,
         assert "Budget" not in claude.requests[0]["system"]
 
 
+async def test_a_made_up_bakery_always_rings_the_person_who_asked(
+    server, connect, shops, twilio, claude, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    [bakery] = db.execute("select id::text from businesses where source = 'made_up'").fetchone()
+    async with mcp(server, connect()) as client:
+        request = await ask(client, bakery)
+        assert request["contacting"][0]["business"] == "Butterquill Bakery (demo)"
+        assert twilio.sent("Calls")[-1]["To"].endswith("0100")
+
+
 async def test_an_interruption_rewrites_what_was_said(server, connect, shops, twilio, claude, db):
     claude.script = ["We need it by Friday at noon.", "Sorry, go ahead."]
     async with mcp(server, connect()) as client:
@@ -418,6 +440,11 @@ async def test_an_interruption_rewrites_what_was_said(server, connect, shops, tw
     heard = claude.requests[1]["messages"]
     assert heard[-2]["content"][0]["text"] == "We need it"
 
+    async def is_saved():
+        lines = "select 1 from messages where contact_id = %s and body = 'Sorry, go ahead.'"
+        return db.execute(lines, [contact]).fetchone()
+
+    await until(is_saved)
     # The line dropped, and Twilio connects again: the agent remembers the conversation.
     claude.script = ["As I was saying."]
     async with on_the_phone(contact, connectionType="reconnect") as line:
@@ -698,8 +725,6 @@ async def test_the_daily_limit(server, connect, shops, twilio, claude, db):
 
         for n in range(8):
             db.execute(ADD_CALLS, [f"Shop {n}", 1, request["request_id"]])
-        # Leaves room under the limit for everyone, which counts every call.
-        db.execute("delete from contacts where business_name = 'Vendor' and outcome = 'no_answer'")
         [refused] = (await ask(client, shops["Vendor"]))["not_contacted"]
         assert "10 quotes in the last 24 hours" in refused["reason"]
         zone = ZoneInfo("America/Phoenix")
@@ -713,12 +738,11 @@ async def test_the_daily_limit(server, connect, shops, twilio, claude, db):
         assert (await order(client, contact))["business"] == "Vendor (demo)"
 
 
-async def test_the_limit_for_everyone_counts_every_call(server, connect, shops, twilio, claude, db):
+async def test_there_is_no_limit_for_everyone_together(server, connect, shops, twilio, claude, db):
     async with mcp(server, connect()) as client:
         request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
-        db.execute(ADD_CALLS, ["Vendor", 19, request["request_id"]])
-        with pytest.raises(ToolError, match="limit for today"):
-            await order(client, contact)
+        db.execute(ADD_CALLS, ["Vendor", 30, request["request_id"]])
+        assert (await order(client, contact))["business"] == "Vendor (demo)"
 
 
 async def test_only_twilio_can_use_the_webhooks(server):

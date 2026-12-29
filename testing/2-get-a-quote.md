@@ -9,7 +9,7 @@ Paste this into a new chat:
 > Find a bakery near me and get a quote for a dozen vanilla cupcakes for Friday at noon, under $60.
 > No other details, any flavor of frosting is fine.
 
-Claude lists real shops, each marked `(demo)`, and asks which one to contact. Pick one:
+Claude lists shops, each marked `(demo)`, and asks which one to contact. Pick one:
 
 > Contact the first one.
 

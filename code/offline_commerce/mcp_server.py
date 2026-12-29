@@ -44,8 +44,9 @@ for before, use list_requests.
 """
 DEMO = """\
 Ringaround is in DEMO MODE. This overrides everything else here and in the tools.
-The listings are real, but no real business is ever called. Every call rings the user's
-own phone, and the user plays the business, making up the price and the ready time.
+The listings are real unless is_made_up is true, but no real business is ever called. Every
+call rings the user's own phone, and the user plays the business, making up the price and
+the ready time.
 - Say this before the first call. On that call a voice asks them to press 1.
 - Keep "(demo)" after a business's name, and call results demo quotes and demo orders.
 - Never give or look up the phone number, email or address of a real business so the user
@@ -102,6 +103,10 @@ class Business(BaseModel):
             " Null means not confirmed"
         ),
     )
+    is_made_up: bool = Field(
+        default=False,
+        description="True for a business invented for the demo, so it needs no confirmation",
+    )
 
 
 class SearchResults(BaseModel):
@@ -153,8 +158,9 @@ async def list_cities() -> list[str]:
 
 @mcp.tool(title=titled("Search businesses"), annotations=READ_ONLY)
 @demo_note(
-    "the businesses are real, but they are never called. Calls ring the user's own phone. Phone "
-    "numbers and emails are left out. Do not look them up or suggest contacting a business."
+    "the businesses are real unless is_made_up is true, but they are never called. Calls ring the "
+    "user's own phone. Phone numbers and emails are left out. Do not look them up or suggest "
+    "contacting a business."
 )
 async def search_businesses(
     terms: Annotated[

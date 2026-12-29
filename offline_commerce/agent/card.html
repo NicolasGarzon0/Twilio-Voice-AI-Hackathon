@@ -511,7 +511,7 @@
       }
 
       function renderAfter() {
-        const done = request.calls.every((call) => call.status === "finished");
+        const done = request.planned.length === 0 && request.calls.every((call) => call.status === "finished");
         const quotes = request.calls.filter((call) => call.can_order).length;
         draw($("after"), [done, quotes > 1], () => {
           if (!done || request.calls.length === 0) return [];

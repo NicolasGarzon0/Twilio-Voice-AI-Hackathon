@@ -1323,6 +1323,10 @@ async def test_another_offer_can_be_ordered_right_away(server, connect, shops, t
         assert "test call" in step and step.index("1. Send $32.50") < step.index("order it at $65")
         comparison = (await results(client, request))["comparison"]
         assert "not exactly what you asked for" in comparison["suggestion"]
+        card = await client.call_tool("watch_request", {"request_id": request["request_id"]})
+        [shown] = card.structured_content["calls"]
+        assert shown["quote"]["offered_instead"] == "vanilla cake for 12"
+        assert shown["quote"]["customer_steps"] == VANILLA["customer_steps"] and shown["can_order"]
 
         await order(client, contact, 65)
         call = twilio.sent("Calls")[-1]

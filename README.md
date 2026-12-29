@@ -139,6 +139,9 @@ Overture includes closed and repeated businesses, so the loader keeps only listi
 marked open, with a phone number, a confidence of 0.75 or more and no sign of being
 a repeat or years out of date. The rest are deleted on each load.
 
+Overture names the brand of only some branches, so `mark_chains` marks the rest. A name
+with six or more listings in the metro counts as a chain. Search leaves chains out by default.
+
 The website check then opens each listing's own site. A listing is verified when the
 site shows its name with its phone or address, and counts as verified for 90 days.
 Listings whose site is gone, for sale, unrelated, in another state or announcing a

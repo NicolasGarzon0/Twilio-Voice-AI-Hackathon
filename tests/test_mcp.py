@@ -98,8 +98,8 @@ async def test_search_ranks_by_the_first_term_and_shows_a_name_once(server, conn
           (source, source_id, name, category, category_terms, city_slug, lat, lon, confidence)
         select 'demo', shops.id, shops.name, 'gong_shop', terms, slug, lat, lon, sure
         from cities, (values
-          ('both', 'Gong Shop', 'gong shop kazoo shop', 1.0),
-          ('branch 1', 'Kazoo Den', 'kazoo shop', 1.0),
+          ('both', 'Gong Shop', 'gong shop kazoo shop', 0.9),
+          ('branch 1', 'Kazoo Den', 'kazoo shop', 0.9),
           ('branch 2', 'KAZOO DEN', 'kazoo shop', 0.8)
         ) as shops (id, name, terms, sure)
         where slug = 'tempe-az'

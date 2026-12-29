@@ -66,9 +66,10 @@ language sql stable security invoker set search_path = '' as $$
     join public.cities c on c.slug = h.city_slug
     join origin o on o.metro_slug = c.metro_slug
     cross join lateral (
-      -- The best match counts most. Matching more terms, or saying so in the name, helps.
-      select 0.75 * max(match.score) + 0.25 * sum(match.score)
-        + case when h.is_named_for_it then 0.2 else 0 end as relevance
+      -- The best match counts most. Matching more terms, or saying so in the name, helps,
+      -- but a full match of an earlier term still wins.
+      select 0.95 * max(match.score) + 0.05 * sum(match.score)
+        + case when h.is_named_for_it then 0.1 else 0 end as relevance
       from (
         select w.weight * case
           when ts_filter(h.search, '{a}') @@ w.q then 1

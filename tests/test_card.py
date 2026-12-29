@@ -106,7 +106,7 @@ async def test_claude_is_told_when_there_is_a_card(server, connect, shops, twili
                 "params": {
                     "name": "request_quotes",
                     "arguments": {
-                        "business_ids": [shops["Second"]],
+                        "business_id": shops["Second"],
                         "item": "a tuned xylophone",
                         "user_left_open": ["details", "date", "budget"],
                     },

@@ -202,7 +202,7 @@ def test_only_the_latest_call_to_a_business_has_a_next_step():
             contact("A", "changed", order={"approved_price": 40}, ready_by="Monday"),
             "terms changed",
         ),
-        (contact("A", "unclear", order={"approved_price": 40}), "Ask A whether it has the order"),
+        (contact("A", "unclear", order={"approved_price": 40}), "check whether A has the order"),
     ],
 )
 def test_the_next_step_fits_the_offer(ended, step):

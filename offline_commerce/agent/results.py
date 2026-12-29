@@ -169,6 +169,8 @@ def next_steps(contacts: list[dict], tried_again: Container[str] = ()) -> list[s
     latest = {business_of(contact): contact for contact in contacts}
     ordered = [contact for contact in contacts if contact["outcome"] in ("ordered", "unclear")]
     current = ordered or list(latest.values())
+    if ordered and contacts[-1].get("follow_up"):
+        current = [*ordered, contacts[-1]]
     return [
         None
         if not any(contact is one for one in current)
@@ -193,6 +195,10 @@ def next_step(contact: dict) -> str | None:
     if contact["status"] != "finished":
         return None
     name, quote, order = contact["business_name"], contact["quotes"], contact["order"]
+    if contact.get("follow_up"):
+        return after_follow_up(name, contact)
+    if order and order.get("cancelled_at"):
+        return "This order was cancelled. To buy something else, start a new request."
     if order:
         return after_order(name, contact, quote, order)
     demo = contact.get("is_rehearsal")
@@ -258,6 +264,42 @@ def after_quote(name: str, contact: dict) -> str:
     return f"{offer}If these terms work for you, order it at {price}."
 
 
+def after_follow_up(name: str, contact: dict) -> str:
+    asked, demo = contact["follow_up"], contact.get("is_rehearsal")
+    ready = f" Ready: {asked['ready_by'].rstrip('.')}." if asked["ready_by"] else ""
+    if steps := asked["customer_steps"]:
+        ready += " " + what_they_asked(name, {**contact, "quotes": {"customer_steps": steps}})
+    match contact["outcome"], asked["kind"]:
+        case "settled", "cancel":
+            return "The order is cancelled. To buy something else, start a new request." + ready
+        case "settled" | "not_settled", _ if asked["has_order"] is False:
+            return f"{name} does not have the order. You can order from the quote again."
+        case "settled", "change":
+            return f"The order is changed.{ready}"
+        case "settled", _:
+            return ready.strip() or f"{name} answered. Ask for another call if anything changes."
+        case "not_settled", "check":
+            return f"{name} could not say how the order is coming along. Check again later.{ready}"
+        case "not_settled", _:
+            return (
+                f"The order stays as it was. If what {name} said is fine with you, say so and "
+                "have it called again."
+            )
+        case "voicemail" | "no_answer", _:
+            step = "Nobody picked up your phone." if demo else f"Nobody picked up at {name}."
+        case "cancelled", _:
+            step = "The call was stopped."
+        case "wrong_number", _:
+            step = "The call reached someone else."
+        case "declined", _:
+            step = f"{name} did not want to talk to an AI."
+            if not demo:
+                return f"{step} The order stays as it was. Phone it yourself."
+        case _:
+            step = "The call did not go through."
+    return f"{step} The order stays as it was. Ask for the call again when you are ready."
+
+
 def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> str:
     outcome = contact["outcome"]
     demo = contact.get("is_rehearsal")
@@ -267,8 +309,8 @@ def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> st
             return f"The demo order is placed. {steps}"
         case "unclear" if demo:
             return (
-                "The call ended before the order was confirmed. Nothing real was ordered. Start a "
-                "new request to try again."
+                "The call ended before the order was confirmed. Nothing real was ordered. Have the "
+                "agent call again to check whether the shop has the order."
             )
         case "ordered" if steps := what_they_asked(name, contact):
             return f"The order is placed. {steps}"
@@ -276,8 +318,8 @@ def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> st
             return f"The order is placed. Pay {name} directly, including any deposit."
         case "unclear":
             return (
-                f"Ask {name} whether it has the order. Nothing else can be ordered for this "
-                "request until that is known."
+                f"Have the agent call again to check whether {name} has the order. Nothing else "
+                "can be ordered for this request until that is known."
             )
         case "changed" if expired(quote):
             step = f"The new terms expired. Have {name} called again for a new quote."

@@ -114,6 +114,9 @@ class RequestStarted(BaseModel):
     contacting: list[Started]
     planned: list[Planned] = Field(description="Closed now, so called when they are likely open")
     not_contacted: list[NotContacted]
+    is_another: bool = Field(
+        default=False, description="True when this business was added to an earlier request"
+    )
 
 
 class Said(BaseModel):
@@ -146,8 +149,17 @@ class Quote(BaseModel):
     expires_at: datetime = Field(description="After this it cannot be ordered")
 
 
+class FollowUp(BaseModel):
+    kind: Literal["change", "cancel", "check"]
+    message: str | None = Field(description="What the user wanted")
+    has_order: bool | None = Field(description="Whether the business said it has the order")
+    ready_by: str | None = Field(description="When the order is ready, as said on this call")
+    customer_steps: list[str] = Field(description="What the business newly asked the user to do")
+
+
 class Order(BaseModel):
     approved_price: float
+    cancelled_at: datetime | None = Field(description="Set when a later call cancelled the order")
     confirmation: str | None = Field(
         description="What the business said the user needs, such as an order number"
     )
@@ -164,6 +176,14 @@ class OrderStarted(BaseModel):
     live_card: LiveCard = False
 
 
+class FollowUpStarted(BaseModel):
+    request_id: UUID
+    demo: Demo = None
+    business: str
+    is_rehearsal: bool
+    live_card: LiveCard = False
+
+
 class Contact(BaseModel):
     business_id: UUID | None
     business: str
@@ -174,7 +194,9 @@ class Contact(BaseModel):
         description=(
             "For an order call: ordered means the business confirmed the order. changed means it "
             "was not placed because the terms changed, and quote holds the new ones. unclear "
-            "means the business may or may not have the order, so the user should ask it."
+            "means the business may or may not have the order, so offer to check with "
+            "follow_up_order. For a call about a placed order: settled means the business did or "
+            "answered what was asked, and not_settled that the order is as it was."
         )
     )
     summary: str | None
@@ -188,6 +210,7 @@ class Contact(BaseModel):
         )
     )
     order: Order | None = Field(description="Set when this call was made to place an order")
+    follow_up: FollowUp | None = Field(description="Set when this call was about a placed order")
     next_step: str | None = Field(
         description="What the user can do now. Null while the call is going on"
     )
@@ -200,6 +223,10 @@ class PastContact(BaseModel):
     outcome: str | None
     price: float | None
     was_order: bool = Field(description="This call was made to place an order")
+    order_cancelled: bool
+    follow_up: Literal["change", "cancel", "check"] | None = Field(
+        description="Set when this call was about an order that was already placed"
+    )
     is_rehearsal: bool
 
 
@@ -237,13 +264,10 @@ class RequestStatus(BaseModel):
 )
 @demo_note(
     "no real business is called. The user's own phone rings, and they answer as the business with "
-    "made up prices. Tell them so before the first call, and contact one business at a time."
+    "made up prices. Tell them so before the first call."
 )
 async def request_quotes(
-    business_ids: Annotated[
-        list[UUID],
-        Field(min_length=1, max_length=5, description="From search_businesses, as the user chose"),
-    ],
+    business_id: Annotated[UUID, Field(description="From search_businesses, as the user chose")],
     item: Annotated[
         str, Field(min_length=2, max_length=300, description="What they want, in a short phrase")
     ],
@@ -280,17 +304,20 @@ async def request_quotes(
     ] = None,
     context: Context | None = None,
 ) -> RequestStarted:
-    """Have an AI assistant phone businesses and ask for a quote. This makes real calls.
+    """Have an AI assistant phone one business and ask for a quote. This makes a real call.
 
     Businesses ask about details the agent cannot check with the user during a call. So first ask
     the user, in one message, for whatever is missing: the details that change the price of this
-    item, when they need it, and their budget. Then show which businesses you will contact and
-    what you will ask, and get a yes. If a business could not be contacted, say why and offer
-    another one.
+    item, when they need it, and their budget. Then say which business you will contact and what
+    you will ask, and get a yes. If they name several, ask which one goes first. If a business
+    could not be contacted, say why and offer another one.
 
     If a business already offered something at a price, even something else than was asked for,
     and the user wants that, do not ask it again: use place_order with that quote. The agent
     remembers what a business told this user on earlier calls.
+
+    One business is called at a time. Never suggest calling several, or start the next one by
+    yourself. When the user asks for another one, use ask_another_business.
 
     It only collects quotes. To buy, use place_order afterwards. Calls take a few minutes and
     carry on by themselves. Use get_request for the results. A business that is closed is
@@ -313,26 +340,7 @@ async def request_quotes(
     )
     if not profiles:
         raise ToolError(f"No profile yet. Finish signing up at {settings.public_url}/account")
-    ids = list(dict.fromkeys(str(id) for id in business_ids))
-    businesses = await database.request(
-        "GET",
-        "/businesses",
-        params={
-            "id": f"in.({','.join(ids)})",
-            "select": "id,name,source,phones,is_active,website_status",
-        },
-    )
-    if len(businesses) < len(ids):
-        raise ToolError("Unknown business id. Use ids from search_businesses.")
-    # Demo vendors are numbers of ours. Any other listing rings the user in the demo.
-    rings_user = settings.is_demo and any(b["source"] != "demo" for b in businesses)
-    if rings_user and len(businesses) > 1:
-        raise ToolError(
-            "Nobody was called yet. In this demo every business rings the user's own phone, so "
-            "contact one at a time. Ask the user which one goes first."
-        )
-    own_phone = profiles[0]["phone"]
-
+    business = await find_business(business_id)
     [request] = await store.request(
         "POST",
         "/requests",
@@ -347,16 +355,69 @@ async def request_quotes(
             "left_open": [answer for answer in left_open if "budget" not in answer.casefold()],
         },
     )
-    results = await asyncio.gather(*(start(request, b, own_phone) for b in businesses))
-    contacting = [result for result in results if isinstance(result, Started)]
-    planned = [result for result in results if isinstance(result, Planned)]
+    return await contact(request, business, profiles[0]["phone"], context)
+
+
+@tools.tool(
+    title=titled("Ask another business"),
+    app=SHOWS_CARD,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
+@demo_note("no real business is called. The user's own phone rings, and they play this one too.")
+async def ask_another_business(
+    request_id: Annotated[UUID, Field(description="The request to get another quote for")],
+    business_id: Annotated[UUID, Field(description="From search_businesses, as the user chose")],
+    context: Context | None = None,
+) -> RequestStarted:
+    """Phone one more business for the same request, with the same details, date and budget.
+
+    This makes a real call. Use it only when the user asks for another business, and once the last
+    call has ended. The quotes are then compared in get_request. If what the user wants has
+    changed, use request_quotes instead.
+    """
+    asked = await fetch(request_id)
+    if any(c["status"] in ("queued", "active") for c in asked["contacts"]):
+        raise ToolError("A call for this request is still going on. Wait for that to finish.")
+    if any(
+        c["outcome"] in ("ordered", "unclear") and not c["order"]["cancelled_at"]
+        for c in asked["contacts"]
+    ):
+        raise ToolError("This was already ordered. To buy something else, use request_quotes.")
+    [profile] = await database.request(
+        "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "phone"}
+    )
+    request = {"id": str(request_id), "user_id": database.user_id()}
+    started = await contact(request, await find_business(business_id), profile["phone"], context)
+    return started.model_copy(update={"is_another": True})
+
+
+async def find_business(business_id: UUID) -> dict:
+    rows = await database.request(
+        "GET",
+        "/businesses",
+        params={
+            "id": f"eq.{business_id}",
+            "select": "id,name,source,phones,is_active,website_status",
+        },
+    )
+    if not rows:
+        raise ToolError("Unknown business id. Use ids from search_businesses.")
+    return rows[0]
+
+
+async def contact(
+    request: dict, business: dict, own_phone: str, context: Context | None
+) -> RequestStarted:
+    result = await start(request, business, own_phone)
+    # Demo vendors are numbers of ours. Any other listing rings the user in the demo.
+    playing = settings.is_demo and business["source"] != "demo" and isinstance(result, Started)
     return RequestStarted(
         request_id=request["id"],
-        demo=play_along(contacting[0].business, own_phone) if rings_user and contacting else None,
-        live_card=shows_card(context) and bool(contacting or planned),
-        contacting=contacting,
-        planned=planned,
-        not_contacted=[result for result in results if isinstance(result, NotContacted)],
+        demo=play_along(result.business, own_phone) if playing else None,
+        live_card=shows_card(context) and not isinstance(result, NotContacted),
+        contacting=[result] if isinstance(result, Started) else [],
+        planned=[result] if isinstance(result, Planned) else [],
+        not_contacted=[result] if isinstance(result, NotContacted) else [],
     )
 
 
@@ -592,16 +653,99 @@ async def place_order(
             )
     if refusal:
         raise ToolError(refusal)
-    listing = quoted["businesses"]
-    rings_user = quoted["is_rehearsal"] and listing and listing["source"] != "demo"
     return OrderStarted(
         request_id=quoted["request_id"],
-        demo=play_along(name, quoted["to_number"]) if rings_user else None,
+        demo=play_along(name, quoted["to_number"]) if rings_user(quoted) else None,
         business=name,
         is_rehearsal=quoted["is_rehearsal"],
         call_at=call_at,
         live_card=shows_card(context),
     )
+
+
+@tools.tool(
+    title=titled("Follow up on an order"),
+    app=SHOWS_CARD,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+)
+@demo_note(
+    "the order is not real. The user's own phone rings again, and they answer as the business."
+)
+async def follow_up_order(
+    request_id: Annotated[UUID, Field(description="The request that was ordered")],
+    kind: Annotated[
+        Literal["change", "cancel", "check"],
+        Field(
+            description=(
+                "change: another pickup time or a small change. cancel: call off the order. "
+                "check: ask if it is ready, or whether the business has it at all"
+            )
+        ),
+    ],
+    message: Annotated[
+        str | None,
+        Field(
+            max_length=500,
+            description=(
+                "What the user wants, exact and complete, such as 'Pick up Saturday, January 2 at "
+                "10 AM instead of Friday at 11 AM'. Required for a change. If the user accepted a "
+                "fee the business named, say so with the amount"
+            ),
+        ),
+    ] = None,
+    context: Context | None = None,
+) -> FollowUpStarted:
+    """Phone the business about an order it already has, to change it, cancel it or check on it.
+
+    This makes a real call. For a change or a cancellation, first tell the user exactly what the
+    agent will ask for and get a clear yes. The agent settles only that. If the business wants a
+    fee or offers something else, the order stays as it was and get_request says what they want.
+    Another item is not a change: that needs a new request.
+    """
+    if kind == "change" and not (message and message.strip()):
+        raise ToolError("Ask the user what to change, and pass it in message.")
+    # With the user's own token, so nobody can touch another person's order.
+    rows = await database.request(
+        "GET",
+        "/contacts",
+        params={
+            "request_id": f"eq.{request_id}",
+            "outcome": "in.(ordered,unclear)",
+            "select": (
+                "id,business_name,to_number,is_rehearsal,businesses(source),orders(contact_id)"
+            ),
+            "order": "created_at.desc",
+        },
+    )
+    placed = next((row for row in rows if row["orders"]), None)
+    if placed is None:
+        raise ToolError("Nothing was ordered for this request. Use list_requests to find an order.")
+    if not placed["is_rehearsal"] and not settings.contact_real_businesses:
+        raise ToolError("Contacting real businesses is turned off.")
+    refusal = await dial(
+        placed["to_number"],
+        placed["is_rehearsal"],
+        "open_follow_up",
+        for_order=placed["id"],
+        kind=kind,
+        message=message.strip() if message else None,
+    )
+    if refusal:
+        raise ToolError(refusal)
+    name = shown_name(placed["business_name"], placed["is_rehearsal"])
+    return FollowUpStarted(
+        request_id=request_id,
+        demo=play_along(name, placed["to_number"]) if rings_user(placed) else None,
+        business=name,
+        is_rehearsal=placed["is_rehearsal"],
+        live_card=shows_card(context),
+    )
+
+
+def rings_user(contact: dict) -> bool:
+    """Whether a call rang the user's own phone. Demo vendors are numbers of ours."""
+    listing = contact["businesses"]
+    return bool(contact["is_rehearsal"] and listing and listing["source"] != "demo")
 
 
 def shows_card(context: Context | None) -> bool:
@@ -621,7 +765,8 @@ async def fetch(request_id: UUID) -> dict:
                 "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,"
                 "deposit,meets_deadline,open_questions,created_at,"
                 "offered_instead,customer_steps),"
-                "order:orders(approved_price,confirmation),"
+                "order:orders(approved_price,confirmation,cancelled_at),"
+                "follow_up:follow_ups(kind,message,has_order,ready_by,customer_steps),"
                 "callback_of,messages(speaker,body,created_at),"
                 "questions(body,answer,created_at)),"
                 "planned_calls(business_name,is_rehearsal,call_at,retry_of,quote_id,closed_at,"
@@ -694,7 +839,7 @@ async def list_requests(
             "select": (
                 "request_id:id,item,needed_by,asked_at:created_at,"
                 "contacts(business:business_name,status,outcome,is_rehearsal,"
-                "quotes(price),orders(contact_id))"
+                "quotes(price),orders(cancelled_at),follow_ups(kind))"
             ),
             "order": "created_at.desc",
             "contacts.order": "created_at",
@@ -705,7 +850,10 @@ async def list_requests(
         for contact in row["contacts"]:
             contact["price"] = (contact.pop("quotes") or {}).get("price")
             contact["business"] = shown_name(contact["business"], contact["is_rehearsal"])
-            contact["was_order"] = contact.pop("orders") is not None
+            order = contact.pop("orders")
+            contact["was_order"] = order is not None
+            contact["order_cancelled"] = bool(order and order["cancelled_at"])
+            contact["follow_up"] = (contact.pop("follow_ups") or {}).get("kind")
     return [PastRequest(**row) for row in rows]
 
 
@@ -775,7 +923,8 @@ async def get_request(
                 **{
                     key: contact[key]
                     for key in (
-                        "business_id", "is_rehearsal", "status", "outcome", "summary", "order"
+                        "business_id", "is_rehearsal", "status", "outcome", "summary", "order",
+                        "follow_up",
                     )
                 },
             )
@@ -791,7 +940,7 @@ async def get_request(
 async def cancel_request(request_id: UUID) -> str:
     """Stop a request: hang up its calls and drop the planned ones.
 
-    It does not cancel an order that was already placed.
+    It does not cancel an order that was already placed. Use follow_up_order for that.
     """
     await fetch(request_id)
     # Before the calls are read, so none can start in between.

@@ -57,7 +57,9 @@ async def get_contact(**match: str) -> dict | None:
             "select": (
                 "*,requests(caller_name,item,details,needed_by,budget,left_open),"
                 "orders(approved_price,customer_phone,accepted_at,"
-                "quotes(price_details,ready_by,conditions,offered_instead,customer_steps))"
+                "quotes(price_details,ready_by,conditions,offered_instead,customer_steps)),"
+                "follow_ups(order_id,kind,message,orders(approved_price,customer_phone,confirmation,"
+                "quotes(price_details,ready_by,conditions,offered_instead,customer_steps)))"
             ),
             "order": "created_at.desc",
             "limit": 1,

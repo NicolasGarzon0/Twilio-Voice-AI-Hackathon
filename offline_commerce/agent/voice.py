@@ -262,9 +262,10 @@ async def inbound(request: Request) -> Response:
 
 async def callback(form: FormData) -> dict | None:
     """The contact opened for a business that calls back, if our last call left one to finish."""
+    caller = {"from_number": form.get("From", "")}
     contact_id = await store.request(
-        "POST", "/rpc/open_callback", json={"from_number": form.get("From", "")}
-    )
+        "POST", "/rpc/open_follow_up_callback", json=caller
+    ) or await store.request("POST", "/rpc/open_callback", json=caller)
     if not contact_id:
         return None
     await store.update_contact(contact_id, twilio_sid=form["CallSid"])

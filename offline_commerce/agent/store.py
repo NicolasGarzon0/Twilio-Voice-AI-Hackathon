@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import httpx
 
+from offline_commerce.agent.brief import EarlierCall
 from offline_commerce.config import settings
 
 
@@ -56,7 +57,7 @@ async def get_contact(**match: str) -> dict | None:
             "select": (
                 "*,requests(caller_name,item,details,needed_by,budget,left_open),"
                 "orders(approved_price,customer_phone,accepted_at,"
-                "quotes(price_details,ready_by,conditions))"
+                "quotes(price_details,ready_by,conditions,offered_instead,customer_steps))"
             ),
             "order": "created_at.desc",
             "limit": 1,
@@ -65,16 +66,74 @@ async def get_contact(**match: str) -> dict | None:
     )
     if not rows:
         return None
-    [contact] = rows
-    if contact["callback_of"]:
-        # What a business already told us, for when it calls back.
-        [earlier] = await request(
-            "GET",
-            "/contacts",
-            params={"id": f"eq.{contact['callback_of']}", "select": "summary"},
+    return rows[0]
+
+
+# How far back the agent remembers, and how much of the last conversation, in characters.
+MEMORY_DAYS = 30
+MEMORY_CALLS = 3
+MEMORY_LETTERS = 4000
+
+
+async def get_earlier(contact: dict) -> list[EarlierCall]:
+    """What this business already told this customer, on any request, oldest first."""
+    if not contact["business_id"]:
+        return []
+    [asked] = await request(
+        "GET", "/requests", params={"id": f"eq.{contact['request_id']}", "select": "user_id"}
+    )
+    if not asked["user_id"]:
+        return []  # The account is deleted.
+    before = datetime.fromisoformat(contact["created_at"])
+    since = before - timedelta(days=MEMORY_DAYS)
+    rows = await request(
+        "GET",
+        "/contacts",
+        params={
+            "select": (
+                "id,created_at,outcome,summary,requests!inner(item),"
+                "quotes(price,price_details,ready_by,deposit,conditions,offered_instead,"
+                "customer_steps),orders(confirmation),messages!inner(speaker)"
+            ),
+            "business_id": f"eq.{contact['business_id']}",
+            "requests.user_id": f"eq.{asked['user_id']}",
+            # Whoever plays the business in a rehearsal is not the business.
+            "is_rehearsal": f"eq.{contact['is_rehearsal']}",
+            "messages.speaker": "eq.business",
+            "or": "(outcome.is.null,outcome.not.in.(voicemail,no_answer,wrong_number,failed))",
+            "and": f"(created_at.gt.{since.isoformat()},created_at.lt.{before.isoformat()})",
+            "order": "created_at.desc",
+            "limit": MEMORY_CALLS,
+        },
+    )
+    earlier = []
+    for row in rows:
+        words = None
+        if not earlier:
+            lines = await get_lines(row["id"])
+            words = "\n".join(f"{line.speaker}: {line.body}" for line in lines)[-MEMORY_LETTERS:]
+        earlier.append(
+            EarlierCall(
+                when=datetime.fromisoformat(row["created_at"]),
+                item=row["requests"]["item"],
+                outcome=row["outcome"],
+                summary=row["summary"],
+                quote=row["quotes"],
+                confirmation=row["orders"] and row["orders"]["confirmation"],
+                transcript=words,
+            )
         )
-        contact["earlier"] = earlier["summary"]
-    return contact
+    return earlier[::-1]
+
+
+async def forget_voicemail(contact_id: str) -> None:
+    """A person is talking after all, so the guess that this is voicemail was wrong."""
+    await request(
+        "PATCH",
+        "/contacts",
+        params={"id": f"eq.{contact_id}", "outcome": "eq.voicemail"},
+        json={"outcome": None},
+    )
 
 
 async def update_contact(contact_id: str, *, only_if: Iterable[str] = (), **changes: Any) -> bool:
@@ -110,7 +169,10 @@ async def get_lines(contact_id: str) -> list[Line]:
 
 
 async def save_line(contact_id: str, line: Line) -> None:
-    """Save a line, or its new wording."""
+    """Save a line, or its new wording. One without words was never heard, so it goes."""
+    if not line.body:
+        await request("DELETE", "/messages", params={"id": f"eq.{line.id}"})
+        return
     await request(
         "POST",
         "/messages",

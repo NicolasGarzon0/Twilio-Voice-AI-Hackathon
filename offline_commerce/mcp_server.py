@@ -28,7 +28,9 @@ CONTACTING = """\
 To get prices, offer to contact the businesses the user picks. Ask for any missing
 details, date and budget, agree on who to contact and what to ask, then call
 request_quotes, and get_request for results. Compare the offers side by side, name the
-suggested one, and offer the next step of every call.
+suggested one, and offer the next step of every call. When a business asked the user to
+do something, such as sending a deposit, tell them that first. When it offers something
+else than was asked for, say so, and order that offer if the user wants it.
 To buy, show the user one exact quote, get a clear yes to ordering it, then call
 place_order, and get_request for the confirmation. The user pays the business
 directly, so tell them about any deposit. When is_rehearsal is true the call

@@ -1,5 +1,6 @@
 """The whole calling flow, with stand-ins for Twilio and Claude."""
 
+import asyncio
 import json
 import os
 import subprocess
@@ -246,6 +247,8 @@ REVIEW = {
     "price_details": None,
     "ready_by": "Friday",
     "conditions": "Cash only",
+    "offered_instead": None,
+    "customer_steps": [],
     "deposit": None,
     "meets_deadline": None,
     "open_questions": [],
@@ -299,7 +302,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
     assert "Needed by: Friday" in spoken["system"]
     today = spoken_date(datetime.now(UTC))
     assert f"Today is {today}." in spoken["system"]
-    assert f"called Vendor on {today}" in json.dumps(claude.requests[-1]["messages"])
+    assert f"spoke with Vendor on {today}" in json.dumps(claude.requests[-1]["messages"])
     assert spoken["messages"][0]["role"] == "user"
 
 
@@ -675,9 +678,9 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
             assert "go ahead with the order, for $40 in total" in await listen(line)
             claude.script = [("Thank you, goodbye.", ("end_call", {}))]
             await say(line, "Got it, order 12.")
-            assert await listen(line) == "Thank you, goodbye."
-            # Already said, so not twice.
-            assert await listen(line) == "You can reach us at 6 0 2, 5 5 5, 0 1 9 9."
+            # The goodbye comes last, after our number, and only once.
+            assert await listen(line) == "Thank you, "
+            assert await listen(line) == "You can reach us at 6 0 2, 5 5 5, 0 1 9 9. Goodbye."
             assert await listen(line) == {"type": "end"}
         for fact in ("Total price: $40", "Ready: Friday", "Conditions: Cash only", "+16025550123"):
             assert fact in claude.requests[0]["system"]
@@ -1185,3 +1188,205 @@ print(any("twilio" in getattr(r, "path", "") for r in a.app.routes))
     ).stdout
     assert "search_businesses" in output and "request_quotes" not in output
     assert output.splitlines()[1:] == ["True True", "False"]
+
+
+GREETING = "Your call has been forwarded to voicemail."
+
+
+async def nothing_said(line, seconds):
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(listen(line), seconds)
+
+
+async def test_voicemail_gets_the_whole_message_after_the_greeting(
+    server, connect, shops, twilio, claude, monkeypatch
+):
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"], shops["Second"], needed_by="Friday")
+        first, second = twilio.sent("Calls")
+        # Twilio hears the tone.
+        async with on_the_phone(contact_of(first)) as line:
+            await say(line, GREETING)
+            await say(line, "The person you're trying to reach is not available.")
+            await nothing_said(line, 1.5)
+            await post(first["AsyncAmdStatusCallback"], AnsweredBy="machine_end_beep", CallSid="CA")
+            message = await asyncio.wait_for(listen(line), 5)
+            for part in ("for Dana", "a quote for a tuned xylophone, for Friday", "press 1"):
+                assert part in message
+            assert message.count("6 0 2, 5 5 5, 0 1 9 9") == 2
+            assert await listen(line) == {"type": "end"}
+        # It does not, so the greeting is over when it stays quiet.
+        monkeypatch.setattr(voice, "GREETING_PAUSE", 0.5)
+        async with on_the_phone(contact_of(second)) as line:
+            await say(line, GREETING)
+            assert "Please call us back" in await asyncio.wait_for(listen(line), 3)
+            assert await listen(line) == {"type": "end"}
+        for call in (first, second):
+            await post(call["StatusCallback"], CallStatus="completed")
+        status = await results(client, request)
+        assert [c["outcome"] for c in status["contacts"]] == ["voicemail"] * 2
+        assert len(status["planned"]) == 2
+    assert claude.requests == []
+
+
+async def test_a_person_is_never_taken_for_voicemail(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"])
+        [call] = twilio.sent("Calls")
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            await listen(line)
+            claude.script = ["What would it cost?", "Thank you."]
+            await say(line, "Yes, this is Vendor.")
+            await listen(line)
+            await post(call["AsyncAmdStatusCallback"], AnsweredBy="machine_end_beep", CallSid="CA")
+            await say(line, "Forty dollars.")
+            assert await listen(line) == "Thank you."
+        assert {"Status": "completed"} not in [data for *_, data in twilio.requests]
+        claude.script = [REVIEW]
+        await post(call["StatusCallback"], CallStatus="completed")
+        assert (await results(client, request))["contacts"][0]["outcome"] == "quoted"
+
+
+async def test_the_agent_hears_people_out(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+    contact = contact_of(twilio.sent("Calls")[0])
+    async with on_the_phone(contact) as line:
+        await say(line, "Hello.")
+        await listen(line)
+        # Half a sentence gets no response until the rest is there.
+        claude.script = ["Is tax included?"]
+        await say(line, "It's 65 dollars, and it's")
+        await say(
+            line,
+            "it should it should be it should be ready Saturday, the "
+            "it should be ready Saturday, the 9th.",
+        )
+        assert await listen(line) == "Is tax included?"
+        assert len(claude.requests) == 1
+        heard = [m["content"][0]["text"] for m in claude.requests[0]["messages"][-2:]]
+        assert heard == ["It's 65 dollars, and it's", "it should be ready Saturday, the 9th."]
+
+        # They talk over the start of an answer, so it was never said.
+        await send(line, "interrupt", utteranceUntilInterrupt="", durationUntilInterruptMs=0)
+        claude.script = ["Is there a deposit?"]
+        await say(line, "With tax.")
+        await listen(line)
+        assert "Is tax included?" not in json.dumps(claude.requests[-1]["messages"])
+
+        # The rest never comes, so the agent answers what it has.
+        claude.script = ["How is it paid?"]
+        await say(line, "Yes, we need half")
+        assert await asyncio.wait_for(listen(line), 5) == "How is it paid?"
+    lines = db.execute("select body from messages where contact_id = %s", [contact]).fetchall()
+    assert not any("interrupted" in body or "tax included" in body for [body] in lines)
+
+
+@pytest.mark.parametrize(
+    ("heard", "meant"),
+    [
+        ("I can I can help you with that.", "I can help you with that."),
+        ("We open at 9 and we open at 10 on Sunday.", "We open at 9 and we open at 10 on Sunday."),
+        ("No no no no.", "No no no no."),
+        ("Yes.", "Yes."),
+    ],
+)
+def test_undoing_repeats(heard, meant):
+    assert voice.without_repeats(heard) == meant
+
+
+VANILLA = {
+    **REVIEW,
+    "summary": "They only have vanilla, for $65.",
+    "price": 65,
+    "ready_by": "Saturday, January 9 at 10 AM",
+    "conditions": "Half up front by Zelle",
+    "deposit": "Half up front",
+    "offered_instead": "vanilla cake for 12",
+    "customer_steps": ["Send $32.50 by Zelle to the number we called", "Text them the receipt"],
+}
+
+
+async def test_another_offer_can_be_ordered_right_away(server, connect, shops, twilio, claude):
+    """What Nicolas tried on December 28: chocolate was asked for, and the shop has vanilla."""
+    async with mcp(server, connect()) as client:
+        # Even if the review says that what was asked for is unavailable.
+        request, [contact] = await quoted(
+            client, twilio, claude, shops["Vendor"], **{**VANILLA, "outcome": "unavailable"}
+        )
+        assert contact["outcome"] == "quoted"
+        assert contact["quote"]["offered_instead"] == "vanilla cake for 12"
+        assert contact["quote"]["customer_steps"] == VANILLA["customer_steps"]
+        step = contact["next_step"]
+        assert "vanilla cake for 12 instead of what you asked for" in step
+        assert "test call" in step and step.index("1. Send $32.50") < step.index("order it at $65")
+        comparison = (await results(client, request))["comparison"]
+        assert "not exactly what you asked for" in comparison["suggestion"]
+
+        await order(client, contact, 65)
+        call = twilio.sent("Calls")[-1]
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            assert "an order for vanilla cake for 12" in await listen(line)
+            claude.script = ["Does that still work?"]
+            await say(line, "Yes.")
+            await listen(line)
+        system = claude.requests[-1]["system"]
+        assert "Wants: vanilla cake for 12\n" in system
+        assert "Send $32.50 by Zelle" in system
+        claude.script = [{**ORDERED, **VANILLA, "outcome": "ordered"}]
+        await post(call["StatusCallback"], CallStatus="completed")
+        placed = (await results(client, request))["contacts"][-1]
+        assert placed["next_step"].startswith("The order is placed.")
+        assert "2. Text them the receipt." in placed["next_step"]
+
+
+async def test_the_agent_remembers_what_a_shop_said(server, connect, shops, twilio, claude):
+    async with mcp(server, connect()) as client, mcp(server, connect()) as stranger:
+        request = await ask(client, shops["Vendor"])
+        call = twilio.sent("Calls")[-1]
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            await listen(line)
+            claude.script = ["Thank you."]
+            await say(line, "We only have vanilla, and ask for Maria.")
+            await listen(line)
+        claude.script = [VANILLA]
+        await post(call["StatusCallback"], CallStatus="completed")
+
+        # A new request to the same shop, so nothing but the shop connects the two.
+        await ask(client, shops["Vendor"], item="a vanilla cake")
+        call = twilio.sent("Calls")[-1]
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello.")
+            introduction = await listen(line)
+            assert "an AI assistant calling for Dana again" in introduction
+            assert "being transcribed" in introduction
+            assert "We spoke with Vendor before" in introduction
+            claude.script = ["You told me vanilla for $65. Does that still work?"]
+            await say(line, "Yes, we spoke a couple of minutes ago.")
+            await listen(line)
+        system = claude.requests[-1]["system"]
+        for fact in ("We asked for: a tuned xylophone", "Price: $65", "ask for Maria",
+                     "Ready: Saturday, January 9 at 10 AM"):  # fmt: skip
+            assert fact in system
+        claude.script = [REVIEW]
+        await post(call["StatusCallback"], CallStatus="completed")
+        # The review can tell what "the same as before" means.
+        assert "ask for Maria" in json.dumps(claude.requests[-1]["messages"])
+        assert (await results(client, request))["all_finished"]
+
+        # Another customer's calls are none of this one's business, nor is another shop's.
+        for someone, shop in ((stranger, "Vendor"), (client, "Second")):
+            await ask(someone, shops[shop])
+            call = twilio.sent("Calls")[-1]
+            async with on_the_phone(contact_of(call)) as line:
+                await say(line, "Hello.")
+                assert "before" not in await listen(line)
+                claude.script = ["What would it cost?"]
+                await say(line, "Yes.")
+                await listen(line)
+            assert "Maria" not in claude.requests[-1]["system"]
+            claude.script = [REVIEW]
+            await post(call["StatusCallback"], CallStatus="completed")

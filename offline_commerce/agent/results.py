@@ -35,6 +35,9 @@ class Offer(BaseModel):
         description="Null when there is no deadline or it is unclear"
     )
     deposit: str | None
+    offered_instead: str | None = Field(
+        description="What they offer when it is not what the user asked for. Point this out"
+    )
     missing: list[str] = Field(description="What the business has not said yet")
 
 
@@ -97,6 +100,7 @@ def offer_of(request: dict, contact: dict) -> Offer:
         ready_by=quote["ready_by"],
         meets_deadline=quote["meets_deadline"],
         deposit=quote["deposit"],
+        offered_instead=quote.get("offered_instead"),
         missing=missing,
     )
 
@@ -118,19 +122,26 @@ def suggest(offers: list[Offer], has_deadline: bool) -> tuple[Offer | None, str]
             "other businesses."
         )
 
+    # What was asked for goes before anything else, however cheap that is.
+    as_asked = [offer for offer in in_time if not offer.offered_instead]
+
     def rank(offer: Offer) -> tuple:
         return has_deadline and not offer.meets_deadline, offer.price, len(offer.missing)
 
-    best = min(in_time, key=rank)
+    best = min(as_asked or in_time, key=rank)
     price = dollars(best.price)
     if len(firm) == 1:
         reason = f"the only offer that can be ordered now, at {price}."
+    elif as_asked and len(as_asked) < len(in_time):
+        reason = f"the best offer for exactly what you asked for, at {price}."
     elif has_deadline and best.meets_deadline:
         reason = f"the lowest price that is ready in time, at {price}."
     elif any(offer.price < best.price for offer in priced):
         reason = f"the lowest price that may be ready in time, at {price}."
     else:
         reason = f"the lowest price, at {price}."
+    if best.offered_instead:
+        reason += f" It is not exactly what you asked for, but {best.offered_instead}."
     if best.over_budget_by:
         reason += f" It is {dollars(best.over_budget_by)} over budget."
     if best.missing:
@@ -167,12 +178,12 @@ def next_step(contact: dict) -> str | None:
         return None
     name, quote, order = contact["business_name"], contact["quotes"], contact["order"]
     if order:
-        return after_order(name, contact["outcome"], quote, order)
+        return after_order(name, contact, quote, order)
     match contact["outcome"]:
         case "quoted" if expired(quote):
             return f"This quote expired. Have {name} called again for a new one."
         case "quoted":
-            return after_quote(name, quote)
+            return after_quote(name, contact)
         case "follow_up":
             return (
                 f"{name} has not said yes yet. Settle what it asked for, then have it called again."
@@ -193,16 +204,41 @@ def next_step(contact: dict) -> str | None:
             return f"The call to {name} did not go through. Try it again, or ask another business."
 
 
-def after_quote(name: str, quote: dict | None) -> str:
-    if quote and quote["meets_deadline"] is False:
-        return f"{name} would not be ready in time. Accept the later time, or ask another business."
-    if quote and quote["price"] is not None:
-        return f"If these terms work for you, order it at {dollars(quote['price'])}."
-    return f"{name} gave no single total. Decide the most you would pay to order it."
+def what_they_asked(name: str, contact: dict) -> str | None:
+    """The steps the business gave the customer, in its order."""
+    steps = (contact["quotes"] or {}).get("customer_steps")
+    if not steps:
+        return None
+    numbered = " ".join(f"{n}. {step.rstrip('.')}." for n, step in enumerate(steps, start=1))
+    if contact.get("is_rehearsal"):
+        return f"This was a test call, so do not do this. On a real one, your steps: {numbered}"
+    return f"{name} asked you to: {numbered}"
 
 
-def after_order(name: str, outcome: str | None, quote: dict | None, order: dict) -> str:
+def after_quote(name: str, contact: dict) -> str:
+    quote = contact["quotes"]
+    if not quote:
+        return f"{name} gave no single total. Decide the most you would pay to order it."
+    instead = quote.get("offered_instead")
+    offer = f"{name} offers {instead} instead of what you asked for. " if instead else ""
+    if quote["meets_deadline"] is False:
+        return (
+            f"{offer}{name} would not be ready in time. Accept the later time, or ask another "
+            "business."
+        )
+    if quote["price"] is None:
+        return f"{offer}{name} gave no single total. Decide the most you would pay to order it."
+    price = dollars(quote["price"])
+    if steps := what_they_asked(name, contact):
+        return f"{offer}{steps} To have the agent tell them you want it first, order it at {price}."
+    return f"{offer}If these terms work for you, order it at {price}."
+
+
+def after_order(name: str, contact: dict, quote: dict | None, order: dict) -> str:
+    outcome = contact["outcome"]
     match outcome:
+        case "ordered" if steps := what_they_asked(name, contact):
+            return f"The order is placed. {steps}"
         case "ordered":
             return f"The order is placed. Pay {name} directly, including any deposit."
         case "unclear":

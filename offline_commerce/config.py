@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     contact_real_businesses: bool = False
     test_phone: str | None = Field(None, pattern=US_NUMBER)
 
+    # Shown on the privacy page.
+    support_email: str | None = None
+
     @property
     def can_contact(self) -> bool:
         return all(

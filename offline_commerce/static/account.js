@@ -1,9 +1,13 @@
+import { look, street } from "./street.js";
+
 const config = JSON.parse(document.querySelector('meta[name="config"]').content);
+// Read before the client starts, because it clears what an emailed link put in the address.
+const link = new URLSearchParams(location.hash.slice(1));
 const db = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
 const authorizationId = new URLSearchParams(location.search).get("authorization_id");
 
 const $ = (id) => document.getElementById(id);
-const VIEWS = ["loading", "signup", "signin", "consent", "account"];
+const VIEWS = ["loading", "signup", "signin", "forgot", "sent", "reset", "consent", "account", "remove"];
 
 function show(view) {
   for (const id of VIEWS) $(id).hidden = id !== view;
@@ -93,18 +97,6 @@ function ready(form) {
   return !wrong.length;
 }
 
-const street = document.querySelector(".street");
-
-/** Point every shop's eyes at a spot on the page. */
-function look(x, y) {
-  for (const eye of street.querySelectorAll(".eye")) {
-    const box = eye.getBoundingClientRect();
-    const angle = Math.atan2(y - box.top - box.height / 2, x - box.left - box.width / 2);
-    eye.querySelector(".pupil").style.transform =
-      `translate(${Math.cos(angle) * 8}px, ${Math.sin(angle) * 8}px)`;
-  }
-}
-
 /** Watch the field in use. Shops close their shutters for passwords, and one peeks at a shown one. */
 function watch() {
   const field = document.activeElement.closest(".field");
@@ -140,6 +132,7 @@ async function currentUser() {
 /** Decide what the person needs next: an account, a profile, approval, or nothing. */
 async function advance() {
   const user = await currentUser();
+  if (!user && location.hash === "#signin") return show("signin");
   if (!user) return showSignup({ needsCredentials: true });
 
   const profile = unwrap(
@@ -151,6 +144,14 @@ async function advance() {
   $("mcp-url").textContent = config.mcpUrl;
   show("account");
   street.classList.add("cheer");
+}
+
+/** Open the page an emailed reset link leads to, or say why the link did not work. */
+async function openLink() {
+  if (link.get("type") === "recovery" && (await currentUser())) return show("reset");
+  if (!link.has("error_code")) return advance();
+  show("forgot");
+  report("That link has expired or was already used. Send yourself a new one.");
 }
 
 function showSignup({ needsCredentials }) {
@@ -218,6 +219,66 @@ $("signin").addEventListener("submit", (event) => {
   });
 });
 
+$("forgot").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!ready(event.target)) return;
+  const { email } = Object.fromEntries(new FormData(event.target));
+  attempt(event.submitter, async () => {
+    // Come back to this same page, so that connecting Claude can continue.
+    const redirectTo = location.origin + location.pathname + location.search;
+    const { error } = await db.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error?.code === "email_address_not_authorized") {
+      throw new Error("Password reset emails are not available yet.");
+    }
+    if (error?.code === "over_email_send_rate_limit") {
+      throw new Error("Too many reset emails were sent. Try again in an hour.");
+    }
+    if (error) throw error;
+    $("sent-to").textContent = email;
+    show("sent");
+  });
+});
+
+$("reset").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!ready(event.target)) return;
+  hidePasswords();
+  const { password } = Object.fromEntries(new FormData(event.target));
+  attempt(event.submitter, async () => {
+    const { error } = await db.auth.updateUser({ password });
+    // Typing the old password is fine: it is still the one they want.
+    if (error && error.code !== "same_password") throw error;
+    event.target.reset();
+    await advance();
+  });
+});
+
+$("remove").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!ready(event.target)) return;
+  hidePasswords();
+  const { password } = Object.fromEntries(new FormData(event.target));
+  attempt(event.submitter, async () => {
+    const user = await currentUser();
+    if (!user) return advance();
+    const signin = await db.auth.signInWithPassword({ email: user.email, password });
+    if (signin.error?.code === "invalid_credentials") {
+      throw new Error("That is not your password. Your account was not deleted.");
+    }
+    const { session } = unwrap(signin);
+    const response = await fetch("/account/delete", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    if (!response.ok) {
+      const { detail } = await response.json().catch(() => ({}));
+      throw new Error(detail ?? "Your account was not deleted. Try again.");
+    }
+    await db.auth.signOut({ scope: "local" });
+    location.assign("/#deleted");
+  });
+});
+
 $("approve").addEventListener("click", ({ currentTarget }) =>
   attempt(currentTarget, async () => {
     const options = { skipBrowserRedirect: true };
@@ -272,13 +333,21 @@ $("signout").addEventListener("click", ({ currentTarget }) =>
   }),
 );
 
-$("to-signin").addEventListener("click", () => show("signin"));
+for (const button of document.querySelectorAll("[data-show]")) {
+  button.addEventListener("click", () => {
+    hidePasswords();
+    show(button.dataset.show);
+  });
+}
+$("to-forgot").addEventListener("click", () => {
+  $("forgot-email").value = $("signin-email").value;
+});
 $("to-signup").addEventListener("click", () => showSignup({ needsCredentials: true }));
 
 try {
   const metros = unwrap(await db.from("metros").select("slug,name").order("name"));
   $("signup").elements.metro_slug.append(...metros.map(({ slug, name }) => new Option(name, slug)));
-  await advance();
+  await openLink();
 } catch (error) {
   report(error.message);
 }

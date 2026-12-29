@@ -4,11 +4,10 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -110,14 +109,6 @@ class ClaudeHandler(BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
-
-
-@pytest.fixture(scope="session", autouse=True)
-def claude_server():
-    stub = ThreadingHTTPServer(("127.0.0.1", 8766), ClaudeHandler)
-    threading.Thread(target=stub.serve_forever, daemon=True).start()
-    yield
-    stub.shutdown()
 
 
 @pytest.fixture
@@ -527,7 +518,8 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
         )
         started = await order(client, contact, customer_phone="+16025550123")
         assert started == {
-            "request_id": request["request_id"], "business": "Vendor", "is_rehearsal": True
+            "request_id": request["request_id"], "business": "Vendor", "is_rehearsal": True,
+            "live_card": False,
         }  # fmt: skip
         with pytest.raises(ToolError, match="already being placed"):
             await order(client, other)

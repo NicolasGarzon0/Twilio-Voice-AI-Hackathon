@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -60,6 +61,17 @@ def server() -> str:
     yield os.environ["PUBLIC_URL"]
     running.should_exit = True
     thread.join(timeout=5)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def claude_server():
+    """The stand-in for Claude, which every test file shares."""
+    from test_agent import ClaudeHandler
+
+    stub = ThreadingHTTPServer(("127.0.0.1", 8766), ClaudeHandler)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    yield
+    stub.shutdown()
 
 
 @pytest.fixture

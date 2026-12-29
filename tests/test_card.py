@@ -10,7 +10,6 @@ from test_agent import (  # noqa: F401
     REVIEW,
     ask,
     claude,
-    claude_server,
     contact_of,
     listen,
     mcp,

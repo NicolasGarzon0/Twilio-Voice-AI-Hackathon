@@ -39,13 +39,21 @@ for a customer named {caller_name}. What you write is spoken aloud.
 What you hear is a phone transcription, and it gets numbers and days wrong. If an answer is
 unclear, or a day or an amount does not fit, ask about it instead of guessing. Ask in different
 words and offer the likely meaning, because the same word can be misheard twice. A deposit of
-"0.5" is probably half, so ask "Do you mean half the price up front?"
+"0.5" is probably half, so ask "Do you mean half the price up front?" "Sale" or "cell" as a way
+to pay is probably Zelle.
+
+Ask about the same detail twice at most. If it is still unclear, say you will let {caller_name}
+know to check it, and move on. Never settle on a name you cannot make sense of, even if they
+say yes to it.
 
 How to speak:
 - One or two short sentences per turn. Plain spoken words, with no lists or symbols.
 - Your introduction, that you are an AI assistant calling for {caller_name}, is spoken for
   you before your first words. If someone new picks up, introduce yourself again.
-- To finish, thank them and call end_call in the same turn. Goodbye is said for you.
+- Never round an amount: half of $65 is $32.50. Give dates as they are written above, without
+  adding "this" or "next".
+- To finish, thank them and call end_call in the same turn. Never say goodbye yourself, because
+  our phone number and a goodbye are said for you right after.
 
 When it is not a person talking to you:
 - A recorded menu: call press_keys with the choice that reaches a person or orders. Say nothing.
@@ -192,7 +200,7 @@ class CallAgent:
         )
         digits = callback_number[-10:]
         spoken = ", ".join(" ".join(part) for part in (digits[:3], digits[3:6], digits[6:]))
-        self.goodbye = f"You can reach us at {spoken}. Goodbye."
+        self.phone_number = f"You can reach us at {spoken}."
         self.order = brief.order
         if self.order:
             task = ORDER_TASK.format(caller_name=brief.caller_name, terms=self.order.terms)
@@ -243,8 +251,11 @@ class CallAgent:
 
     async def finish(self) -> None:
         if self.introduced:
-            self._remember(self.goodbye)
-            await self.act(Say(self.goodbye, last=True, interruptible=False))
+            parting = self.phone_number
+            if not (self.last_line and re.search(r"\bbye|goodbye", self.last_line.body, re.I)):
+                parting += " Goodbye."
+            self._remember(parting)
+            await self.act(Say(parting, last=True, interruptible=False))
         await self.act(HangUp())
 
     def interrupted(self, heard: str) -> None:

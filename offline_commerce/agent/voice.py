@@ -41,6 +41,9 @@ HOLD_PATIENCE = 90
 # Twilio does not say when it finished speaking, so this estimates it.
 CHARACTERS_PER_SECOND = 14
 
+# Words the speech recognition got wrong on real calls, or is likely to.
+HINTS = ("Zelle", "Venmo", "Cash App", "PayPal", "Apple Pay", "deposit", "half up front")
+
 NOT_CONNECTED = {"busy": "no_answer", "no-answer": "no_answer", "failed": "failed"}
 
 
@@ -65,11 +68,11 @@ async def answer(request: Request, contact: str) -> Response:
     connect = Connect(action=phone.webhook("/twilio/voice/relay-ended"))
     relay = connect.conversation_relay(
         url=phone.webhook("/twilio/relay").replace("http", "ws", 1),
-        hints=row["business_name"].replace(",", " "),
+        hints=",".join([row["business_name"].replace(",", " "), *HINTS]),
         turn_detection=True,
         # Longest wait, in milliseconds, when it is unsure they finished. 2000 felt slow.
         speechTimeout=1500,
-        # Keep amounts as spoken. Formatting turned "half up front" into "0.5 up front".
+        # Keep words as spoken where it can. "Half" still arrives as 0.5 at times.
         deepgram_smart_format=False,
         # Unfinished speech shows that a long recording is still talking.
         partial_prompts=True,

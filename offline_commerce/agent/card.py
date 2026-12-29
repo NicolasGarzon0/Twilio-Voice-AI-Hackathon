@@ -20,10 +20,12 @@ from offline_commerce.agent import phone, results, store
 from offline_commerce.agent.tools import (
     CARD,
     OrderStarted,
+    Planned,
     Quote,
     Said,
     finish_stuck,
     place_order,
+    still_to_come,
     tools,
 )
 
@@ -68,6 +70,7 @@ class LiveRequest(BaseModel):
     item: str
     suggestion: str | None = Field(description="Which offer fits best, when there are several")
     calls: list[LiveCall]
+    planned: list[Planned]
 
 
 @tools.resource(
@@ -101,14 +104,17 @@ async def watch_request(request_id: UUID) -> LiveRequest:
                 json={"watched_at": store.now()},
             )
     calls = request["contacts"]
+    planned, steps = still_to_come(request)
+    ordering = any(plan.is_order for plan in planned)
     comparison = results.compare(request, calls)
     return LiveRequest(
         item=request["item"],
         suggestion=comparison.suggestion if comparison and len(comparison.offers) > 1 else None,
         calls=[
-            describe(call, calls, step)
-            for call, step in zip(calls, results.next_steps(calls), strict=True)
+            describe(call, calls, step, ordering=ordering)
+            for call, step in zip(calls, steps, strict=True)
         ],
+        planned=planned,
     )
 
 
@@ -130,10 +136,12 @@ async def fetch(request_id: UUID) -> dict:
                 "deposit,meets_deadline,open_questions,created_at),"
                 "order:orders(approved_price,confirmation),"
                 "messages(speaker,body,created_at),"
-                "questions(question_id:id,body,options,answer,closed_at))"
+                "questions(question_id:id,body,options,answer,closed_at)),"
+                "planned_calls(business_name,is_rehearsal,call_at,retry_of,quote_id,closed_at)"
             ),
             "contacts.order": "created_at,id",
             "contacts.messages.order": "created_at",
+            "planned_calls.order": "call_at",
         },
     )
     if not rows:
@@ -141,7 +149,7 @@ async def fetch(request_id: UUID) -> dict:
     return rows[0]
 
 
-def describe(call: dict, calls: list[dict], next_step: str | None) -> LiveCall:
+def describe(call: dict, calls: list[dict], next_step: str | None, *, ordering: bool) -> LiveCall:
     live = call["status"] == "active"
     lines = call["messages"]
     order = call["order"] or {}
@@ -157,7 +165,7 @@ def describe(call: dict, calls: list[dict], next_step: str | None) -> LiveCall:
         lines=lines,
         question=waiting[0] if live and waiting else None,
         quote=call["quotes"] and {**call["quotes"], "expires_at": results.expiry(call["quotes"])},
-        can_order=can_order(call, calls),
+        can_order=not ordering and can_order(call, calls),
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
         next_step=next_step,

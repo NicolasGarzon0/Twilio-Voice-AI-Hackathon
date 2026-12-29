@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from offline_commerce import account
-from offline_commerce.agent import voice
+from offline_commerce.agent import later, voice
 from offline_commerce.config import settings
 from offline_commerce.mcp_server import mcp
 
@@ -110,6 +110,7 @@ def health() -> dict[str, str]:
 app.include_router(account.router)
 if settings.can_contact:
     app.include_router(voice.router)
+    app.include_router(later.router)
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.mount("/", mcp_app)

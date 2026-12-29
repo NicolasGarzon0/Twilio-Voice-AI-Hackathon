@@ -56,6 +56,9 @@ class Brief:
     left_open: Sequence[str] = ()
     # Set when this call places an order. Otherwise it asks for a quote.
     order: Order | None = None
+    # True when the business called us, with what came of our last call to it.
+    they_called: bool = False
+    earlier: str | None = None
 
     @classmethod
     def of(cls, contact: dict) -> "Brief":
@@ -64,7 +67,13 @@ class Brief:
             order = Order(
                 row["approved_price"], customer_phone=row["customer_phone"], **row["quotes"]
             )
-        return cls(business=contact["business_name"], order=order, **contact["requests"])
+        return cls(
+            business=contact["business_name"],
+            order=order,
+            they_called=bool(contact["callback_of"]),
+            earlier=contact.get("earlier"),
+            **contact["requests"],
+        )
 
     @property
     def request(self) -> str:

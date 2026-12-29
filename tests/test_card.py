@@ -12,7 +12,9 @@ from test_agent import (  # noqa: F401
     claude,
     contact_of,
     listen,
+    make_due,
     mcp,
+    missed,
     on_the_phone,
     post,
     say,
@@ -293,3 +295,16 @@ async def test_deleting_an_account_erases_the_questions(server, connect, shops, 
         db.execute("delete from auth.users where id = %s", [owner])
         left = db.execute("select 1 from questions where id = %s", [question["question_id"]])
         assert left.fetchone() is None
+
+
+async def test_the_card_shows_a_retry_and_then_its_call(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+        card = await watch(client, request)
+        [planned] = card["planned"]
+        assert (planned["business"], planned["is_retry"]) == ("Vendor", True)
+        assert "called once more by itself" in card["calls"][0]["next_step"]
+        await make_due(db, server)
+        card = await watch(client, request)
+        assert card["planned"] == []
+        assert [call["status"] for call in card["calls"]] == ["finished", "queued"]

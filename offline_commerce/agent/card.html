@@ -95,6 +95,7 @@
     <h1 id="title">Starting the calls</h1>
     <p id="suggestion" class="soft" hidden></p>
     <main id="calls"></main>
+    <div id="planned" hidden></div>
     <div id="after" class="row" hidden></div>
     <p id="notice" class="caption" role="status"></p>
 
@@ -259,7 +260,15 @@
         draw($("title"), request.item, () => [words(request.item)]);
         draw($("suggestion"), request.suggestion, () => (request.suggestion ? [request.suggestion] : []));
         request.calls.forEach(renderCall);
+        draw($("planned"), request.planned, () => request.planned.map(plannedLine));
         renderAfter();
+      }
+
+      function plannedLine(plan) {
+        const time = new Date(plan.call_at).toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" });
+        const what = plan.is_retry ? "will be called again" : plan.is_order ? "will be called to place the order" : "will be called";
+        const why = plan.is_retry ? "" : " It is likely closed now.";
+        return make("p", { className: "caption" }, `${plan.business} ${what} ${time}.${why}`);
       }
 
       function renderCall(call) {
@@ -446,7 +455,7 @@
       }
 
       function renderAfter() {
-        const done = request.calls.every((call) => call.status === "finished");
+        const done = request.planned.length === 0 && request.calls.every((call) => call.status === "finished");
         const quotes = request.calls.filter((call) => call.can_order).length;
         draw($("after"), [done, quotes > 1], () => {
           if (!done || request.calls.length === 0) return [];
@@ -508,7 +517,7 @@
         const calls = request?.calls ?? [];
         if (misses) timer = setTimeout(follow, Math.min(2000 * 2 ** misses, 30000));
         else if (calls.some((call) => call.status in STATES)) timer = setTimeout(follow, 2000);
-        else if (calls.some((call) => call.status !== "finished")) timer = setTimeout(follow, 20000);
+        else if (request?.planned.length || calls.some((call) => call.status !== "finished")) timer = setTimeout(follow, 20000);
       }
 
       function soon() {
@@ -535,7 +544,7 @@
             if (data === "order" && !isOrderCard) {
               stopped = true;
               clearTimeout(timer);
-              $("calls").hidden = $("after").hidden = true;
+              $("calls").hidden = $("planned").hidden = $("after").hidden = true;
               $("notice").textContent = "This continues in the newer card below.";
             } else if (data === "hello" && isOrderCard) channel.postMessage("order");
           };

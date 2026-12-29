@@ -24,6 +24,7 @@ turned on too.
 | Business pipeline | `offline_commerce/ingest/overture.py` | Loads listings from Overture Maps |
 | Calls | `offline_commerce/agent/voice.py` | Twilio's webhooks and the live conversation |
 | Contact tools | `offline_commerce/agent/tools.py` | `request_quotes`, `get_request`, `list_requests`, `place_order`, `cancel_request` |
+| Later calls | `offline_commerce/agent/later.py` | Retries, and calls that wait for opening hours |
 | Live call card | `offline_commerce/agent/card.py`, `card.html` | Shows calls inside Claude as they happen |
 | Website check | `offline_commerce/ingest/websites.py` | Verifies listings against their own websites |
 
@@ -65,6 +66,8 @@ hidden from Claude, so only the person can press them:
   offered on an order call, whose terms are already approved.
 - `approve_order` places the order at the quoted price, with the same checks as `place_order`.
 
+The card also lists calls that wait for later, and shows each one when it starts.
+
 Apps that cannot show cards, such as Claude Code, use `get_request` as before.
 
 ## How an order works
@@ -79,6 +82,21 @@ Apps that cannot show cards, such as Claude Code, use `get_request` as before.
    accepted, the result is `unclear` and nothing else can be ordered for that request.
 
 The agent never pays or gives payment details. The person pays the business directly.
+
+## Calls that happen later
+
+- **Missed calls.** When nobody answers, or voicemail does, `plan_retry` plans one more try an
+  hour later, or 5 minutes later in a rehearsal. Someone who picks up and hangs up is left alone.
+- **Closed businesses.** Outside 8 AM to 8 PM their time, `plan_if_closed` plans the call for the
+  next morning at 10, as we have no opening hours. A retry stays between 10 AM and 8 PM too.
+- **What makes the call.** A job in the database (`pg_cron`) runs every minute. When something
+  is due it posts to `/calls/due`, and the call goes through the same limits as any other. A
+  call that is 3 hours late is dropped.
+
+When a business calls our number back, `open_callback` looks for a call of the last 7 days to
+that number with something left to finish. If there is one, the agent answers and finishes the
+quote, or the order while its next try is still planned. Otherwise the caller hears a short
+message. Pressing 1 stops our calls in both cases.
 
 ### Rules it enforces
 

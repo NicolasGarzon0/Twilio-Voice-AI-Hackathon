@@ -135,8 +135,9 @@ def shops(db):
     def clear():
         db.execute(
             "delete from requests where id in (select request_id from contacts where to_number"
-            " = any(%s))",
-            [[VENDOR, SECOND, LISTING, TEST_PHONE]],
+            " = any(%(ours)s) union select request_id from planned_calls where to_number"
+            " = any(%(ours)s))",
+            {"ours": [VENDOR, SECOND, LISTING, TEST_PHONE]},
         )
         db.execute("delete from phone_numbers where number like '+1602555010%'")
         db.execute("delete from businesses where source_id like 'agent-%'")
@@ -558,7 +559,9 @@ async def test_real_listings_are_only_reached_when_turned_on(
 
         monkeypatch.setattr(settings, "contact_real_businesses", True)
         set_local_hour(db, 21)
-        assert "between 8 AM and 8 PM" in await refusal()
+        # Planned for the morning instead.
+        assert await refusal() is None
+        assert twilio.sent("Calls")[-1]["To"] == TEST_PHONE
         set_local_hour(db, 12)
         assert await refusal() is None
         assert twilio.sent("Calls")[-1]["To"] == LISTING
@@ -650,6 +653,7 @@ async def test_an_approved_quote_becomes_an_order(server, connect, shops, twilio
         started = await order(client, contact, customer_phone="+16025550123")
         assert started == {
             "request_id": request["request_id"], "business": "Vendor", "is_rehearsal": True,
+            "call_at": None,
             "live_card": False,
         }  # fmt: skip
         with pytest.raises(ToolError, match="already being placed"):
@@ -824,6 +828,342 @@ async def test_an_order_call_can_be_cancelled_while_it_rings(
         await client.call_tool("cancel_request", {"request_id": request["request_id"]})
         assert (await results(client, request))["contacts"][-1]["outcome"] == "cancelled"
         await order(client, contact)  # Nothing was ordered, so another try is fine.
+
+
+async def missed(client, twilio, *shops):
+    """Ask for quotes that nobody picks up for."""
+    request = await ask(client, *shops)
+    for call in twilio.sent("Calls")[-len(shops) :]:
+        await post(call["StatusCallback"], CallStatus="no-answer")
+    return request
+
+
+async def make_due(db, server):
+    """Let the time of every planned call come, and wake the service like the database does."""
+    db.execute("update planned_calls set call_at = now() where closed_at is null")
+    async with httpx.AsyncClient(timeout=30) as client:
+        assert (await client.post(f"{server}/calls/due")).status_code == 204
+
+
+async def test_a_missed_call_is_tried_once_more(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+        status = await results(client, request)
+        assert not status["all_finished"]
+        [planned] = status["planned"]
+        assert (planned["business"], planned["is_retry"], planned["is_order"]) == (
+            "Vendor", True, False
+        )  # fmt: skip
+        assert status["contacts"][0]["next_step"] == (
+            "Nobody picked up at Vendor. It will be called once more by itself."
+        )
+
+        # Waking the service early changes nothing.
+        async with httpx.AsyncClient() as anyone:
+            await anyone.post(f"{server}/calls/due")
+        assert len(twilio.sent("Calls")) == 1
+
+        await make_due(db, server)
+        await make_due(db, server)
+        assert [call["To"] for call in twilio.sent("Calls")] == [VENDOR, VENDOR]
+        await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
+        status = await results(client, request)
+        assert status["all_finished"] and status["planned"] == []
+        assert [c["outcome"] for c in status["contacts"]] == ["no_answer", "no_answer"]
+
+
+async def test_voicemail_is_tried_again_but_a_person_who_hung_up_is_not(
+    server, connect, shops, twilio, claude
+):
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Vendor"], shops["Second"])
+        for call in twilio.sent("Calls"):
+            async with on_the_phone(contact_of(call)) as line:
+                await say(line, "Hello.")
+                await listen(line)
+            outcome = "voicemail" if call["To"] == VENDOR else "no_answer"
+            claude.script = [{**REVIEW, "outcome": outcome, "price": None}]
+            await post(call["StatusCallback"], CallStatus="completed")
+        status = await results(client, request)
+        assert [planned["business"] for planned in status["planned"]] == ["Vendor"]
+
+
+async def test_planned_calls_can_be_cancelled(server, connect, shops, twilio, db):
+    async with mcp(server, connect()) as client, mcp(server, connect()) as stranger:
+        request = await missed(client, twilio, shops["Vendor"])
+        with pytest.raises(ToolError, match="No such request"):
+            await results(stranger, request)
+        stopped = await client.call_tool("cancel_request", {"request_id": request["request_id"]})
+        assert "1 planned call" in stopped.content[0].text
+        await make_due(db, server)
+        assert len(twilio.sent("Calls")) == 1
+        assert (await results(client, request))["planned"] == []
+        # Nobody is waiting for this quote anymore.
+        back = await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA9")
+        assert "ConversationRelay" not in back.text
+
+
+async def test_deleting_an_account_ends_its_retries_and_callbacks(
+    server, connect, shops, twilio, db
+):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+    db.execute(
+        "delete from auth.users where id = (select user_id from requests where id = %s)",
+        [request["request_id"]],
+    )
+    await make_due(db, server)
+    assert len(twilio.sent("Calls")) == 1
+    back = await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA9")
+    assert "ConversationRelay" not in back.text
+
+
+async def test_a_planned_call_that_is_no_longer_allowed(server, connect, shops, twilio, db):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+        db.execute("insert into phone_numbers (number, blocked_at) values (%s, now())", [VENDOR])
+        await make_due(db, server)
+        status = await results(client, request)
+        assert status["all_finished"]
+        [refused] = status["not_contacted"]
+        assert "asked not to be contacted" in refused["reason"]
+        assert len(twilio.sent("Calls")) == 1
+
+
+async def test_a_closed_business_is_called_when_it_opens(
+    server, connect, shops, twilio, claude, midday, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    set_local_hour(db, 21)
+    async with mcp(server, connect()) as client:
+        request = await ask(client, shops["Listing"])
+        assert request["contacting"] == request["not_contacted"] == []
+        assert [planned["business"] for planned in request["planned"]] == ["Listing"]
+        assert twilio.sent("Calls") == []
+        [hour, wait] = db.execute(
+            """
+            select extract(hour from call_at at time zone time_zone), call_at - now()
+            from planned_calls, metros where slug = 'phoenix' and closed_at is null
+            """
+        ).fetchone()
+        assert hour == 10 and wait.total_seconds() < 24 * 3600
+        assert not (await results(client, request))["all_finished"]
+
+        set_local_hour(db, 12)
+        await make_due(db, server)
+        assert [call["To"] for call in twilio.sent("Calls")] == [LISTING]
+
+        # Switched off again, so nothing planned for a real business goes out.
+        await post(twilio.sent("Calls")[0]["StatusCallback"], CallStatus="busy")
+        monkeypatch.setattr(settings, "contact_real_businesses", False)
+        await make_due(db, server)
+        assert len(twilio.sent("Calls")) == 1
+        assert "turned off" in (await results(client, request))["not_contacted"][0]["reason"]
+
+
+async def test_an_order_waits_until_the_business_opens(
+    server, connect, shops, twilio, claude, midday, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    async with mcp(server, connect()) as client:
+        request, [contact] = await quoted(client, twilio, claude, shops["Listing"])
+        set_local_hour(db, 21)
+        assert (await order(client, contact))["call_at"]
+        # Asking again replaces the first, so it is placed once.
+        await order(client, contact)
+        [planned] = (await results(client, request))["planned"]
+        assert planned["is_order"] and not planned["is_retry"]
+        assert len(twilio.sent("Calls")) == 1
+
+        set_local_hour(db, 12)
+        await make_due(db, server)
+        assert len(twilio.sent("Calls")) == 2
+        [approved] = db.execute(
+            "select approved_price from orders where contact_id = %s",
+            [contact_of(twilio.sent("Calls")[-1])],
+        ).fetchone()
+        assert approved == 40
+
+
+async def test_a_mobile_is_refused_even_when_closed(
+    server, connect, shops, twilio, midday, db, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    twilio.line_type = "mobile"
+    set_local_hour(db, 21)
+    async with mcp(server, connect()) as client:
+        refused = await ask(client, shops["Listing"])
+        assert refused["planned"] == []
+        assert "business landlines" in refused["not_contacted"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [("08:30", "10:00"), ("12:15", "12:15"), ("19:59", "19:59"), ("20:30", "1 day 10:00")],
+)
+def test_the_hours_for_planned_calls(shops, db, local, expected):
+    [matches] = db.execute(
+        """
+        select next_call_time(%s, (date '2027-01-05' + %s::interval) at time zone 'America/Phoenix')
+          = (date '2027-01-05' + %s::interval) at time zone 'America/Phoenix'
+        """,
+        [shops["Vendor"], local, expected],
+    ).fetchone()
+    assert matches
+
+
+async def test_the_database_wakes_the_service_only_for_due_calls(
+    server, connect, shops, twilio, db
+):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"], shops["Second"])
+
+        def woken():
+            with db.transaction(force_rollback=True):
+                db.execute("select wake_for_planned_calls()")
+                return db.execute("select url from net.http_request_queue").fetchall()
+
+        assert woken() == []
+        db.execute("update planned_calls set call_at = now()")
+        # Once for both calls.
+        assert woken() == [(f"{server}/calls/due",)]
+        db.execute("update planned_calls set call_at = now() - interval '4 hours'")
+        db.execute("select wake_for_planned_calls()")
+        reasons = [r["reason"] for r in (await results(client, request))["not_contacted"]]
+        assert reasons == ["This call could not be made in time."] * 2
+
+
+async def test_a_missed_order_call_is_tried_again(server, connect, shops, twilio, claude, db):
+    async with mcp(server, connect()) as client:
+        request, [contact, other] = await quoted(
+            client, twilio, claude, shops["Vendor"], shops["Second"]
+        )
+        await order(client, contact)
+        await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
+        [planned] = (await results(client, request))["planned"]
+        assert planned["is_order"]
+        assert (await results(client, request))["contacts"][-1]["next_step"] == (
+            "Nothing was ordered yet. Nobody picked up at Vendor. It will be called once more by "
+            "itself."
+        )
+
+        # Ordering elsewhere replaces it, so nothing is bought twice.
+        await order(client, other)
+        await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
+        [planned] = (await results(client, request))["planned"]
+        assert planned["business"] == "Second"
+        await make_due(db, server)
+        call = twilio.sent("Calls")[-1]
+        assert call["To"] == SECOND
+        async with on_the_phone(contact_of(call)) as line:
+            await say(line, "Hello, Second.")
+            assert "an order for a tuned xylophone" in await listen(line)
+            claude.script = [accept()]
+            await say(line, "Forty still works.")
+            assert "go ahead with the order, for $40" in await listen(line)
+
+
+async def test_a_business_calls_back_and_finishes_the_quote(
+    server, connect, shops, twilio, claude, db
+):
+    async with mcp(server, connect()) as client:
+        request = await missed(client, twilio, shops["Vendor"])
+        twiml = (await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA7")).text
+        assert "ConversationRelay" in twiml and 'dtmfDetection="true"' in twiml
+        [(_, path, follow)] = twilio.requests[-1:]
+        assert path.endswith("/Calls/CA7.json") and follow["TimeLimit"] == phone.MAX_CALL_SECONDS
+        contact = contact_of({"Url": follow["StatusCallback"]})
+        assert f'value="{contact}"' in twiml
+
+        async with on_the_phone(contact) as line:
+            # They called, so the agent speaks first.
+            introduction = await listen(line)
+            assert "an AI assistant calling for Dana" in introduction
+            assert "being transcribed" in introduction and "press 1" in introduction
+            assert "a quote for a tuned xylophone" in introduction
+            claude.script = [("Thank you.", ("end_call", {}))]
+            await say(line, "Forty dollars, ready Friday.")
+            assert await listen(line) == "Thank you."
+            assert "calling you back" in claude.requests[-1]["system"]
+            assert "Goodbye" in await listen(line)
+            assert await listen(line) == {"type": "end"}
+        ended = await post(f"{server}/twilio/voice/relay-ended?contact={contact}", CallSid="CA7")
+        assert "<Hangup" in ended.text
+        claude.script = [REVIEW]
+        await post(follow["StatusCallback"], CallStatus="completed")
+
+        status = await results(client, request)
+        # The next try is no longer needed.
+        assert status["all_finished"] and status["planned"] == []
+        assert [(c["outcome"], c["they_called"]) for c in status["contacts"]] == [
+            ("no_answer", False), ("quoted", True)
+        ]  # fmt: skip
+
+        # Calling once more to change something, the agent knows what they said.
+        await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA8")
+        contact = contact_of({"Url": twilio.requests[-1][2]["StatusCallback"]})
+        async with on_the_phone(contact) as line:
+            await listen(line)
+            claude.script = ["What has changed?"]
+            await say(line, "It is about the xylophone.")
+            await listen(line)
+        assert REVIEW["summary"] in claude.requests[-1]["system"]
+
+
+async def test_an_order_is_finished_when_the_business_calls_back(
+    server, connect, shops, twilio, claude
+):
+    async with mcp(server, connect()) as client:
+        request, [contact] = await quoted(client, twilio, claude, shops["Vendor"])
+        await order(client, contact)
+        await post(twilio.sent("Calls")[-1]["StatusCallback"], CallStatus="no-answer")
+        await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA7")
+        back = twilio.requests[-1][2]["StatusCallback"]
+        async with on_the_phone(contact_of({"Url": back})) as line:
+            assert "an order for a tuned xylophone" in await listen(line)
+            claude.script = [accept()]
+            await say(line, "Yes, forty is fine.")
+            assert "go ahead with the order" in await listen(line)
+        claude.script = [ORDERED]
+        await post(back, CallStatus="completed")
+        status = await results(client, request)
+        assert status["contacts"][-1]["outcome"] == "ordered" and status["planned"] == []
+        # Nothing is left to finish.
+        menu = await post(f"{server}/twilio/voice/inbound", From=VENDOR, CallSid="CA8")
+        assert "press 1" in menu.text and "ConversationRelay" not in menu.text
+
+
+async def test_pressing_1_during_a_callback(
+    server, connect, shops, twilio, claude, midday, monkeypatch
+):
+    monkeypatch.setattr(settings, "contact_real_businesses", True)
+    async with mcp(server, connect()) as client:
+        await missed(client, twilio, shops["Listing"])
+        await post(f"{server}/twilio/voice/inbound", From=LISTING, CallSid="CA7")
+        contact = contact_of({"Url": twilio.requests[-1][2]["StatusCallback"]})
+        async with on_the_phone(contact) as line:
+            await listen(line)
+            await send(line, "dtmf", digit="1")
+            assert "will not contact this number again" in await listen(line)
+            assert "Goodbye" in await listen(line)
+            assert await listen(line) == {"type": "end"}
+        refused = await ask(client, shops["Listing"])
+        assert "asked not to be contacted" in refused["not_contacted"][0]["reason"]
+
+
+async def test_strangers_and_repeat_callers_hear_the_menu(server, connect, shops, twilio, db):
+    async with mcp(server, connect()) as client:
+        await missed(client, twilio, shops["Vendor"])
+
+        async def reaches_the_agent(number):
+            answer = await post(f"{server}/twilio/voice/inbound", From=number, CallSid="CA7")
+            db.execute("update contacts set status = 'finished', outcome = 'failed', "
+                       "twilio_sid = null where status = 'queued'")  # fmt: skip
+            return "ConversationRelay" in answer.text
+
+        assert not await reaches_the_agent(SECOND)
+        assert not await reaches_the_agent("anonymous")
+        assert [await reaches_the_agent(VENDOR) for _ in range(4)] == [True, True, True, False]
 
 
 def test_approval_page_says_it_can_contact_businesses(server):

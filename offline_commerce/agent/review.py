@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 from offline_commerce.agent import claude, store
 from offline_commerce.agent.brief import Brief, spoken_date
 from offline_commerce.agent.store import Line, now
+from offline_commerce.config import settings
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +163,7 @@ async def finish(contact_id: str) -> None:
     # Twilio can mistake a person for voicemail, and an order has to be known for sure.
     if not spoke or (contact["outcome"] and not order):
         await close(contact_id, outcome=contact["outcome"] or "no_answer")
+        await plan_retry(contact_id)
         return
 
     review = await read(contact, lines)
@@ -188,10 +190,22 @@ async def finish(contact_id: str) -> None:
     if review.do_not_contact and not contact["is_rehearsal"]:
         await store.remember_number(contact["to_number"], blocked_at=now())
     await close(contact_id, outcome=outcome, summary=review.summary)
+    # Not after no_answer here: someone picked up and chose not to talk.
+    if outcome == "voicemail":
+        await plan_retry(contact_id)
 
 
 async def close(contact_id: str, **changes: str | None) -> None:
     await store.update_contact(contact_id, only_if=["reviewing"], status="finished", **changes)
+
+
+async def plan_retry(contact_id: str) -> None:
+    """Try a missed call once more. The database decides if this one qualifies, and when."""
+    await store.request(
+        "POST",
+        "/rpc/plan_retry",
+        json={"for_contact": contact_id, "service_url": settings.public_url},
+    )
 
 
 async def read(contact: dict, lines: list[Line]) -> Review | None:

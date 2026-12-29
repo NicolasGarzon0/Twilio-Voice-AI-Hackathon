@@ -63,7 +63,18 @@ async def get_contact(**match: str) -> dict | None:
             **{column: f"eq.{value}" for column, value in match.items()},
         },
     )
-    return rows[0] if rows else None
+    if not rows:
+        return None
+    [contact] = rows
+    if contact["callback_of"]:
+        # What a business already told us, for when it calls back.
+        [earlier] = await request(
+            "GET",
+            "/contacts",
+            params={"id": f"eq.{contact['callback_of']}", "select": "summary"},
+        )
+        contact["earlier"] = earlier["summary"]
+    return contact
 
 
 async def update_contact(contact_id: str, *, only_if: Iterable[str] = (), **changes: Any) -> bool:
@@ -72,6 +83,13 @@ async def update_contact(contact_id: str, *, only_if: Iterable[str] = (), **chan
     if only_if:
         params["status"] = f"in.({','.join(only_if)})"
     return bool(await request("PATCH", "/contacts", params=params, json=changes))
+
+
+async def close_planned(match: dict[str, str], **changes: Any) -> int:
+    """Close the calls that still wait for their time, and say how many."""
+    params = {**match, "closed_at": "is.null"}
+    changes["closed_at"] = now()
+    return len(await request("PATCH", "/planned_calls", params=params, json=changes))
 
 
 async def update_order(contact_id: str, **changes: Any) -> None:

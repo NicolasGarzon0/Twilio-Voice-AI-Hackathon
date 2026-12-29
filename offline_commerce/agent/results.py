@@ -3,6 +3,7 @@
 The wording is for the person, so Claude and a results card can both show it as it is.
 """
 
+from collections.abc import Container
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -41,7 +42,7 @@ class Comparison(BaseModel):
     offers: list[Offer]
     suggested_quote_id: UUID | None = Field(description="The offer that fits best, if one does")
     suggestion: str | None = Field(
-        description="Why that offer, or why none. Null until every call has finished"
+        description="Why that offer, or why none. Null while a call is going on"
     )
 
 
@@ -137,15 +138,27 @@ def suggest(offers: list[Offer], has_deadline: bool) -> tuple[Offer | None, str]
     return best, f"{best.business}: {reason}"
 
 
-def next_steps(contacts: list[dict]) -> list[str | None]:
-    """The next step after each call, only where a later call has not changed it."""
+def next_steps(contacts: list[dict], tried_again: Container[str] = ()) -> list[str | None]:
+    """The next step after each call, only where a later call has not changed it.
+
+    `tried_again` has the ids of missed calls whose next try is planned.
+    """
     latest = {business_of(contact): contact for contact in contacts}
     ordered = [contact for contact in contacts if contact["outcome"] in ("ordered", "unclear")]
     current = ordered or list(latest.values())
     return [
-        next_step(contact) if any(contact is one for one in current) else None
+        None
+        if not any(contact is one for one in current)
+        else after_missed(contact)
+        if tried_again and contact["id"] in tried_again
+        else next_step(contact)
         for contact in contacts
     ]
+
+
+def after_missed(contact: dict) -> str:
+    step = f"Nobody picked up at {contact['business_name']}. It will be called once more by itself."
+    return f"Nothing was ordered yet. {step}" if contact["order"] else step
 
 
 def next_step(contact: dict) -> str | None:

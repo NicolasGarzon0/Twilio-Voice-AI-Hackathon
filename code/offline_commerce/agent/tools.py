@@ -378,10 +378,7 @@ async def ask_another_business(
     asked = await fetch(request_id)
     if any(c["status"] in ("queued", "active") for c in asked["contacts"]):
         raise ToolError("A call for this request is still going on. Wait for that to finish.")
-    if any(
-        c["outcome"] in ("ordered", "unclear") and not c["order"]["cancelled_at"]
-        for c in asked["contacts"]
-    ):
+    if any(c["outcome"] in ("ordered", "unclear") for c in asked["contacts"]):
         raise ToolError("This was already ordered. To buy something else, use request_quotes.")
     [profile] = await database.request(
         "GET", "/profiles", params={"id": f"eq.{database.user_id()}", "select": "phone"}

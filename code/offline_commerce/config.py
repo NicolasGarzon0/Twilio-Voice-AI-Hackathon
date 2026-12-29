@@ -29,8 +29,6 @@ class Settings(BaseSettings):
     # person who asks rings instead, and they play the business.
     contact_real_businesses: bool = False
 
-    # Shown on the privacy page.
-
     @property
     def can_contact(self) -> bool:
         return all(

@@ -3,7 +3,7 @@
   "functions": {
     "offline_commerce/app.py": {
       "maxDuration": 300,
-      "excludeFiles": "{tests/**,supabase/**,.github/**}"
+      "excludeFiles": "{tests/**,supabase/**}"
     }
   }
 }

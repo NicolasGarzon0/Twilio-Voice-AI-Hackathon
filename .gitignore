@@ -6,3 +6,5 @@ __pycache__/
 .env.*
 !.env.example
 .vercel/
+code/supabase/.branches/
+code/supabase/.temp/

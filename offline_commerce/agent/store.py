@@ -130,20 +130,22 @@ async def remember_number(number: str, **facts: Any) -> None:
     )
 
 
-# The card says it is open every five seconds or so.
-WATCHING_SECONDS = 15
+# The card says it is on screen every five seconds or so, and every fifteen when little happens.
+WATCHING_SECONDS = 25
+
+
+def is_recent(watched_at: str | None) -> bool:
+    """Whether the live call card was on screen a moment ago."""
+    since = datetime.now(UTC) - timedelta(seconds=WATCHING_SECONDS)
+    return watched_at is not None and datetime.fromisoformat(watched_at) > since
 
 
 async def is_watched(request_id: str) -> bool:
     """Whether the person has the live call card open right now."""
-    since = (datetime.now(UTC) - timedelta(seconds=WATCHING_SECONDS)).isoformat()
-    return bool(
-        await request(
-            "GET",
-            "/requests",
-            params={"id": f"eq.{request_id}", "watched_at": f"gt.{since}", "select": "id"},
-        )
+    rows = await request(
+        "GET", "/requests", params={"id": f"eq.{request_id}", "select": "watched_at"}
     )
+    return bool(rows) and is_recent(rows[0]["watched_at"])
 
 
 async def ask_customer(

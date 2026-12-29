@@ -69,10 +69,12 @@ LiveCard = Annotated[
     bool,
     Field(
         description=(
-            "True when the user sees a live card with the call as it happens, where they can hang "
-            "up, answer the agent and approve an order. Say so in a sentence and end your turn "
-            "without calling get_request. Call it when they ask, or say the calls are done. "
-            "When false, use get_request now."
+            "True when the user sees a live card that follows this request by itself, through "
+            "retries and businesses that call back. They can hang up, answer the agent and "
+            "approve an order there. Say in one sentence that the news appears on the card, and "
+            "end your turn without calling get_request. Your words stay on screen while the card "
+            "moves on, so do not say how a call stands, and never tell them to ask for updates. "
+            "Use get_request when they ask something about the results. When false, use it now."
         )
     ),
 ]
@@ -159,6 +161,12 @@ class PastRequest(BaseModel):
 class RequestStatus(BaseModel):
     item: str
     all_finished: bool = Field(description="False while a call is going on or planned")
+    card_is_open: bool = Field(
+        description=(
+            "True when the user has the live card on screen, which keeps itself up to date. Talk "
+            "about what is settled, and leave calls that are going on or planned to the card"
+        )
+    )
     planned: list[Planned]
     not_contacted: list[NotContacted] = Field(
         description="Planned calls that could not be made after all"
@@ -271,11 +279,12 @@ async def request_quotes(
     )
     results = await asyncio.gather(*(start(request, b) for b in businesses))
     contacting = [result for result in results if isinstance(result, Started)]
+    planned = [result for result in results if isinstance(result, Planned)]
     return RequestStarted(
         request_id=request["id"],
-        live_card=shows_card(context) and bool(contacting),
+        live_card=shows_card(context) and bool(contacting or planned),
         contacting=contacting,
-        planned=[result for result in results if isinstance(result, Planned)],
+        planned=planned,
         not_contacted=[result for result in results if isinstance(result, NotContacted)],
     )
 
@@ -457,7 +466,7 @@ async def place_order(
         business=quoted["business_name"],
         is_rehearsal=quoted["is_rehearsal"],
         call_at=call_at,
-        live_card=shows_card(context) and call_at is None,
+        live_card=shows_card(context),
     )
 
 
@@ -473,7 +482,7 @@ async def fetch(request_id: UUID) -> dict:
         params={
             "id": f"eq.{request_id}",
             "select": (
-                "item,needed_by,budget,contacts(id,business_id,is_rehearsal,status,outcome,summary,"
+                "item,needed_by,budget,watched_at,contacts(id,business_id,is_rehearsal,status,outcome,summary,"
                 "twilio_sid,ended_at,business_name,"
                 "quotes(quote_id:contact_id,price,price_details,ready_by,conditions,"
                 "deposit,meets_deadline,open_questions,created_at),"
@@ -562,9 +571,10 @@ async def get_request(
 ) -> RequestStatus:
     """See how the calls of a request went, with any quotes and orders.
 
-    Waits up to 40 seconds for something to finish. If a call is still going on, tell the user it
-    is in progress and check again. Calls in planned happen by themselves later: tell the user
-    when, and stop checking until then. A business can also call back by itself.
+    Waits up to 40 seconds for something to finish. If a call is still going on and card_is_open
+    is false, tell the user it is in progress and check again. Calls in planned happen by
+    themselves later: tell the user when, and stop checking until then. A business can also call
+    back by itself. When card_is_open is true, never tell the user to ask for an update.
 
     With two or more offers, show the comparison as a table of price, ready time, deposit and
     what is missing, then the suggestion. For every call, offer its next_step. Transcripts and
@@ -586,6 +596,7 @@ async def get_request(
     return RequestStatus(
         item=request["item"],
         all_finished=not planned and all(c["status"] == "finished" for c in request["contacts"]),
+        card_is_open=store.is_recent(request["watched_at"]),
         planned=planned,
         not_contacted=[
             NotContacted(business=plan["business_name"], reason=plan["refusal"])

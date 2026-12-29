@@ -3,11 +3,23 @@
 The wording is for the person, so Claude and a results card can both show it as it is.
 """
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from offline_commerce.agent.brief import dollars
+
+# Prices change, so an older quote has to be asked for again.
+QUOTE_DAYS = 7
+
+
+def expiry(quote: dict) -> datetime:
+    return datetime.fromisoformat(quote["created_at"]) + timedelta(days=QUOTE_DAYS)
+
+
+def expired(quote: dict | None) -> bool:
+    return quote is not None and expiry(quote) < datetime.now(UTC)
 
 
 class Offer(BaseModel):
@@ -64,10 +76,11 @@ def compare(request: dict, contacts: list[dict]) -> Comparison | None:
 def offer_of(request: dict, contact: dict) -> Offer:
     quote, budget = contact["quotes"], request["budget"]
     price = quote["price"]
-    firm = contact["outcome"] != "follow_up"
+    said_yes, too_old = contact["outcome"] != "follow_up", expired(quote)
     late_or_not = request["needed_by"] and quote["ready_by"] and quote["meets_deadline"] is None
     missing = [
-        *(["a firm yes"] if not firm else []),
+        *(["a firm yes"] if not said_yes else []),
+        *(["a new quote, because this one expired"] if too_old else []),
         *(["the total price"] if price is None else []),
         *(["when it would be ready"] if not quote["ready_by"] else []),
         *(["whether it is ready in time"] if late_or_not else []),
@@ -77,7 +90,7 @@ def offer_of(request: dict, contact: dict) -> Offer:
     over = None not in (price, budget) and price > budget
     return Offer(
         business=contact["business_name"],
-        quote_id=quote["quote_id"] if firm else None,
+        quote_id=quote["quote_id"] if said_yes and not too_old else None,
         price=price,
         over_budget_by=round(price - budget, 2) if over else None,
         ready_by=quote["ready_by"],
@@ -90,7 +103,10 @@ def offer_of(request: dict, contact: dict) -> Offer:
 def suggest(offers: list[Offer], has_deadline: bool) -> tuple[Offer | None, str]:
     firm = [offer for offer in offers if offer.quote_id]
     if not firm:
-        return None, "Nobody has made a firm offer yet, so there is nothing to pick."
+        return (
+            None,
+            "Nobody has made an offer that can be ordered now, so there is nothing to pick.",
+        )
     priced = [offer for offer in firm if offer.price is not None]
     if not priced:
         return None, "Nobody gave one total price, so there is no fair way to pick."
@@ -140,6 +156,8 @@ def next_step(contact: dict) -> str | None:
     if order:
         return after_order(name, contact["outcome"], quote, order)
     match contact["outcome"]:
+        case "quoted" if expired(quote):
+            return f"This quote expired. Have {name} called again for a new one."
         case "quoted":
             return after_quote(name, quote)
         case "follow_up":
@@ -179,6 +197,8 @@ def after_order(name: str, outcome: str | None, quote: dict | None, order: dict)
                 f"Ask {name} whether it has the order. Nothing else can be ordered for this "
                 "request until that is known."
             )
+        case "changed" if expired(quote):
+            step = f"The new terms expired. Have {name} called again for a new quote."
         case "changed":
             approved, price = order["approved_price"], quote and quote["price"]
             if price is not None and price != approved:
@@ -198,7 +218,7 @@ def after_order(name: str, outcome: str | None, quote: dict | None, order: dict)
         case "voicemail" | "no_answer":
             step = f"Nobody picked up at {name}. Try the order again later in the day."
         case "cancelled":
-            step = "The call was stopped. The quote can still be ordered."
+            step = "The call was stopped. The quote can be ordered until it expires."
         case _:
             step = "The call did not go through. Try the order again."
     return f"Nothing was ordered. {step}"

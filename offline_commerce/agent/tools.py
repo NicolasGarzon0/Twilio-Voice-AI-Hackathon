@@ -18,7 +18,7 @@ from twilio.base.exceptions import TwilioException
 from offline_commerce import database
 from offline_commerce.agent import phone, review, store
 from offline_commerce.agent.brief import dollars
-from offline_commerce.agent.results import Comparison, compare, next_steps
+from offline_commerce.agent.results import QUOTE_DAYS, Comparison, compare, expiry, next_steps
 from offline_commerce.config import US_NUMBER, settings
 
 log = logging.getLogger(__name__)
@@ -27,8 +27,6 @@ tools = FastMCP("Contacting businesses")
 # A review that has not landed by now has failed, and is tried again.
 REVIEW_SECONDS = 45
 WAIT_SECONDS = 40
-# Prices change, so an older quote has to be asked for again.
-QUOTE_DAYS = 7
 # The statuses that rule a listing out of search rule it out here too.
 BAD_WEBSITES = ("closing", "gone", "moved", "parked", "wrong_site")
 # The live call card, served by card.py.
@@ -399,10 +397,6 @@ async def place_order(
 
 def shows_card(context: Context | None) -> bool:
     return context is not None and context.client_supports_extension(UI_EXTENSION_ID)
-
-
-def expiry(quote: dict) -> datetime:
-    return datetime.fromisoformat(quote["created_at"]) + timedelta(days=QUOTE_DAYS)
 
 
 async def fetch(request_id: UUID) -> dict:

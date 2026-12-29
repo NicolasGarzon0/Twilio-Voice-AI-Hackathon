@@ -22,7 +22,6 @@ from offline_commerce.agent.tools import (
     OrderStarted,
     Quote,
     Said,
-    expiry,
     finish_stuck,
     place_order,
     tools,
@@ -157,7 +156,7 @@ def describe(call: dict, calls: list[dict], next_step: str | None) -> LiveCall:
         ),
         lines=lines,
         question=waiting[0] if live and waiting else None,
-        quote=call["quotes"] and {**call["quotes"], "expires_at": expiry(call["quotes"])},
+        quote=call["quotes"] and {**call["quotes"], "expires_at": results.expiry(call["quotes"])},
         can_order=can_order(call, calls),
         approved_price=order.get("approved_price"),
         confirmation=order.get("confirmation"),
@@ -170,7 +169,7 @@ def can_order(call: dict, calls: list[dict]) -> bool:
     """Whether to offer the quote of this call. `open_order` has the last word."""
     if not call["quotes"] or call["outcome"] not in ("quoted", "changed"):
         return False
-    if expiry(call["quotes"]) < datetime.now(UTC):
+    if results.expired(call["quotes"]):
         return False
     if any(c["order"] and c["status"] != "finished" for c in calls):
         return False

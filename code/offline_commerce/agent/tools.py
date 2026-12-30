@@ -710,8 +710,8 @@ async def follow_up_order(
             max_length=500,
             description=(
                 "What the user wants, exact and complete, such as 'Pick up Saturday, January 2 at "
-                "10 AM instead of Friday at 11 AM'. Required for a change. If the user accepted a "
-                "fee the business named, say so with the amount"
+                "10 AM'. Give only the new time, not the one it replaces. Required for a "
+                "change. If the user accepted a fee the business named, say so with the amount"
             ),
         ),
     ] = None,

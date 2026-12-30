@@ -1,8 +1,9 @@
 """What the agent knows about a request, and the rules it always follows."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 BRAND = "Ringaround"
 # Every metro so far is in Arizona, which has no daylight saving time.
@@ -24,6 +25,33 @@ def spoken_date(moment: datetime) -> str:
     return f"{local:%A, %B} {local.day}, {local.year}"
 
 
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+DAY = re.compile(
+    rf"\b(?P<month>{'|'.join(MONTHS)})[a-z]*\.? (?P<day>\d{{1,2}})(st|nd|rd|th)?\b", re.IGNORECASE
+)
+# A shop that names only a weekday means one of the last days before it is needed.
+DAYS_BEFORE = 3
+
+
+def without_year(text: str | None) -> str | None:
+    """Nobody says the year of a pickup next week."""
+    return text and re.sub(rf"({DAY.pattern}),? 20\d\d\b", r"\1", text, flags=re.IGNORECASE)
+
+
+def named_day(text: str | None, today: date) -> date | None:
+    """The last day that a text names by month and number, as the next one to come."""
+    for match in reversed(list(DAY.finditer(text or ""))):
+        month = MONTHS.index(match["month"].lower()) + 1
+        for year in (today.year, today.year + 1):
+            try:
+                day = date(year, month, int(match["day"]))
+            except ValueError:
+                continue
+            if day >= today:
+                return day
+    return None
+
+
 @dataclass(frozen=True)
 class Order:
     """A quote the customer approved, for a call that accepts it."""
@@ -43,7 +71,7 @@ class Order:
             ("Item, instead of what was first asked for", self.offered_instead),
             ("Total price", dollars(self.approved_price)),
             ("About the price", self.price_details),
-            ("Ready", self.ready_by),
+            ("Ready", without_year(self.ready_by)),
             ("Conditions", self.conditions),
             ("What the customer does next, as they asked", "; ".join(self.customer_steps)),
             ("Customer's phone, if they ask for one", self.customer_phone),
@@ -93,7 +121,7 @@ class EarlierCall:
             ("They offered instead", quote.get("offered_instead")),
             ("Price", None if price is None else dollars(price)),
             ("About the price", quote.get("price_details")),
-            ("Ready", quote.get("ready_by")),
+            ("Ready", without_year(quote.get("ready_by"))),
             ("Deposit", quote.get("deposit")),
             ("Conditions", quote.get("conditions")),
             ("They asked the customer to", "; ".join(quote.get("customer_steps") or [])),
@@ -147,6 +175,22 @@ class Brief:
         )
 
     @property
+    def weekdays(self) -> str:
+        """Which dates the shop means when it only names a weekday."""
+        today = datetime.now(UTC).astimezone(LOCAL_TIME).date()
+        asked = self.follow_up and named_day(self.follow_up.message, today)
+        last = asked or named_day(self.needed_by, today)
+        if last is None:
+            return ""
+        days = [last - timedelta(days=n) for n in range(DAYS_BEFORE + 1)]
+        meant = "; ".join(f"{day:%A} is {day:%B} {day.day}" for day in days if day >= today)
+        return (
+            f"When they name only a weekday, it is the one around the date asked for: {meant}. "
+            "Take that as settled, and never ask which week they mean or name another date. "
+            "Ask only about a weekday that is not listed here."
+        )
+
+    @property
     def wanted(self) -> str:
         """The item this call is about."""
         order = self.follow_up.order if self.follow_up else self.order
@@ -158,7 +202,7 @@ class Brief:
         return labelled(
             ("Wants", self.wanted),
             ("First asked for, before accepting that instead", self.item if changed else None),
-            ("Needed by", self.needed_by),
+            ("Needed by", without_year(self.needed_by)),
             ("Details of what they first asked for" if changed else "Details", self.details),
             ("Anything is fine for", ", ".join(self.left_open)),
             # The price of an order is already approved, so the budget would only raise it.

@@ -22,6 +22,7 @@ from offline_commerce.agent.brief import (
     Brief,
     dollars,
     spoken_date,
+    without_year,
 )
 from offline_commerce.agent.store import Line
 
@@ -40,7 +41,8 @@ You are an AI assistant from {brand}, on a live phone call with {business}. You 
 for a customer named {caller_name}. What you write is spoken aloud.
 
 Today is {today}. Use it to work out dates such as "tomorrow" or "next Friday", and say the
-date as well as the day when you repeat one back.
+date as well as the day when you repeat one back. Leave out the year, unless it is part of what
+is wanted, such as words on a cake. {weekdays}
 
 <request>
 {request}
@@ -95,8 +97,9 @@ problem. Get the same answers for what they offer, because {caller_name} may wel
 
 Before you finish, repeat what you will tell {caller_name} in one short sentence: the price,
 the day and time it would be ready, and the deposit or other conditions. Ask if you have it
-right. If they correct you, repeat the corrected part. You are only checking your notes, not
-agreeing to anything. Skip this if they gave you no answer."""
+right. If they correct you, say the whole sentence again with the correction, and ask again. Never
+finish on a price, day or time that they have not said yes to. You are only checking your notes,
+not agreeing to anything. Skip this if they gave you no answer."""
 
 ORDER_TASK = """\
 They already gave a quote on an earlier call. {caller_name} approved it, and you are calling back
@@ -139,7 +142,12 @@ What {caller_name} wants to change: {message}
 
 Ask them to make that change, and if it costs anything extra, in one question. A yes means it is
 made, so go straight to reading it back, with "at no extra cost" if they did not mention the price.
-Never ask them to make the change a second time, or if it is made. If it costs more, or they offer
+Never ask them to make the change a second time, or if it is made.
+
+An order has one time, when it is ready and picked up. If that changes, say the new time and
+nothing about the old one.
+
+If it costs more, or they offer
 something else, do not accept it. Get the details and say you will ask {caller_name}. The order
 stays as it is until then.""",
     "cancel": """\
@@ -210,6 +218,12 @@ READ_BACK_DONE = """
 You already read the result back. If they said yes to it, thank them and call end_call now. Ask
 again only about a part they corrected."""
 
+CORRECTED = """
+
+They did not simply say yes to what you read back. If they corrected or questioned anything, say
+all of it again in one sentence, with the price, the day, the date and the time as they are now, and
+ask if that is right. Do not finish the call before that."""
+
 CLOSING = """
 
 The call ends after this turn. Ask nothing more. If something is unclear, say that {caller_name}
@@ -233,6 +247,9 @@ READ_BACK = re.compile(
     r"|(have|got|get) (it|that|this|everything|all that) right"
     r"|\bconfirm (that )?(the|this|your) (change|cancell)|\bto confirm\b|, (right|correct)\?",
     re.IGNORECASE,
+)
+OBJECTION = re.compile(
+    r"\b(no|nope|not|wrong|actually|instead|but|i mean|i said|told you|you said)\b", re.IGNORECASE
 )
 STILL_THERE = "Hello, are you still there?"
 
@@ -447,7 +464,11 @@ class CallAgent:
         self.parting = (
             "Goodbye." if brief.they_called else f"You can reach us at {spoken}. Goodbye."
         )
-        needed_by = f", for {brief.needed_by}" if brief.needed_by and not brief.follow_up else ""
+        needed_by = (
+            f", for {without_year(brief.needed_by)}"
+            if brief.needed_by and not brief.follow_up
+            else ""
+        )
         self.message = (
             f"Hi, this is {BRAND}, an AI assistant calling {brief.business} for "
             f"{brief.caller_name}, about {purpose}{needed_by}. Please call us back at {spoken}. "
@@ -488,7 +509,8 @@ class CallAgent:
         self.questions_left = MOST_QUESTIONS
         self.system = SYSTEM.format(
             brand=BRAND,
-            today=spoken_date(datetime.now(UTC)),
+            today=without_year(spoken_date(datetime.now(UTC))),
+            weekdays=brief.weekdays,
             business=brief.business,
             caller_name=brief.caller_name,
             request=brief.request,
@@ -544,23 +566,33 @@ class CallAgent:
 
     def _misheard_zelle(self) -> bool:
         """Whether they just named a way to pay that sounds like Zelle, and nobody said Zelle."""
-        said = [
+        said = self._said()
+        if any("zelle" in text.lower() for _, text in said) or self._pressure()[1]:
+            return False
+        before, answer = self._last_exchange()
+        # "Reach me by cell" is not about paying.
+        return bool(LIKE_ZELLE.search(answer) and MONEY.search(f"{before} {answer}"))
+
+    def _said(self) -> list[tuple[str, str]]:
+        return [
             (m["role"], " ".join(b["text"] for b in m["content"] if b.get("type") == "text"))
             for m in self.messages
             if isinstance(m["content"], list)
         ]
-        if any("zelle" in text.lower() for _, text in said) or self._pressure()[1]:
-            return False
-        # Everything since we last spoke, as one answer can arrive in pieces.
-        latest, before = [], ""
-        for role, text in reversed(said):
+
+    def _last_exchange(self) -> tuple[str, str]:
+        """What we last said, and everything since, as one answer can arrive in pieces."""
+        latest: list[str] = []
+        for role, text in reversed(self._said()):
             if role == "assistant" and text:
-                before = text
-                break
+                return text, " ".join(latest)
             latest.insert(0, text)
-        answer = " ".join(latest)
-        # "Reach me by cell" is not about paying.
-        return bool(LIKE_ZELLE.search(answer) and MONEY.search(f"{before} {answer}"))
+        return "", " ".join(latest)
+
+    def _is_corrected(self) -> bool:
+        """Whether they said something other than yes to what we just read back."""
+        before, answer = self._last_exchange()
+        return bool(READ_BACK.search(before) and OBJECTION.search(answer))
 
     async def introduce(self) -> None:
         """Say who is calling. Fixed words, so the disclosure never depends on a model."""
@@ -660,7 +692,10 @@ class CallAgent:
         """What to tell the model about time and repeats, and if this turn is the last."""
         elapsed = time.monotonic() - self.started
         asked = self._questions()
-        if elapsed > WRAP_UP_SECONDS or len(asked) >= MAX_QUESTIONS:
+        corrected = self._is_corrected()
+        # A correction gets one more question, so the call never ends on something wrong.
+        most = MAX_QUESTIONS + corrected
+        if elapsed > WRAP_UP_SECONDS or len(asked) >= most:
             return CLOSING.format(caller_name=self.caller_name), True
         notes = ""
         worn_out = [
@@ -672,6 +707,8 @@ class CallAgent:
             notes += ASKED_ENOUGH.format(
                 topics=" and ".join(worn_out), caller_name=self.caller_name
             )
+        if corrected:
+            return notes + CORRECTED, False
         if self.is_follow_up and any(READ_BACK.search(q) for q in asked):
             notes += READ_BACK_DONE
         if len(asked) == MAX_QUESTIONS - 1:

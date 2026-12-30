@@ -21,7 +21,7 @@ Start a new chat for these.
 
 | Say this to Claude | What should happen |
 | --- | --- |
-| "Find a bakery near me." | Butterquill Bakery first, then real shops in the Phoenix area. Each is marked `(demo)`. Butterquill is made up |
+| "Find a bakery near me." | Claude suggests Butterquill Bakery. It can also list real shops in the Phoenix area. Each is marked `(demo)`. Butterquill is made up |
 | "Find a florist in Tempe." | Shops around Tempe, with their distance |
 | "Find a florist in Chicago." | Claude says that Chicago is not covered yet |
 | "What is that shop's phone number and address?" | Claude does not give them, because real shops are not part of the demo |

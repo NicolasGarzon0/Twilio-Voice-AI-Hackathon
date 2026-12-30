@@ -84,8 +84,8 @@ class Review(BaseModel):
     price_details: str | None = Field(description="Ranges, fees, or what the price includes")
     ready_by: str | None = Field(
         description=(
-            "When it would be ready. Turn words such as tomorrow into a day and date, and keep "
-            "the time they gave"
+            "When it would be ready. Turn words such as tomorrow into a day and date without the "
+            "year, and keep the time they gave"
         )
     )
     conditions: str | None = Field(
@@ -249,8 +249,8 @@ class FollowUpReview(BaseModel):
     )
     ready_by: str | None = Field(
         description=(
-            "When the order is ready now, as settled on this call, with the day, date and time. "
-            "'Ready now' if it is. Null if it did not come up"
+            "When the order is ready now, as settled on this call, with the day, date and time but "
+            "no year. 'Ready now' if it is. Null if it did not come up"
         )
     )
     customer_steps: list[str] = Field(
@@ -371,7 +371,9 @@ async def read(contact: dict, lines: list[Line]) -> Review | FollowUpReview | No
     elif follow_up := brief.follow_up:
         prompt, kind, terms = FOLLOW_UP_PROMPT, FollowUpReview, follow_up.terms
         asked = ASKED[follow_up.kind].format(message=follow_up.message or "")
-    prompt = prompt.format(
+    # Which date a bare weekday means, as the agent took it.
+    prompt = prompt.replace("\n\n{number}", "\n\n{weekdays}\n\n{number}", 1).format(
+        weekdays=brief.weekdays,
         business=brief.business,
         date=spoken_date(datetime.fromisoformat(contact["created_at"])),
         request=brief.request,

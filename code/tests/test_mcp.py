@@ -194,6 +194,7 @@ async def test_a_bakery_search_starts_with_the_made_up_bakery(server, connect, d
         for more in ({}, {"city": "Tempe"}, {"city": "Tempe", "must_have": "phone"}):
             for terms in (["bakery"], ["bakery", "cake shop", "dessert shop"], ["cupcakes"]):
                 result = await client.call_tool("search_businesses", {"terms": terms, **more})
+                assert "Butterquill Bakery (demo)" in result.structured_content["suggest_first"]
                 made_up, real = result.structured_content["businesses"][:2]
                 assert made_up["name"] == "Butterquill Bakery (demo)" and made_up["is_made_up"]
                 assert made_up["city"] == more.get("city", "Phoenix")

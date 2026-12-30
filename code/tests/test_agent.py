@@ -335,7 +335,7 @@ async def test_a_call_from_request_to_quote(server, connect, shops, twilio, clau
     spoken = claude.requests[0]
     assert "Needed by: Friday" in spoken["system"]
     today = spoken_date(datetime.now(UTC))
-    assert f"Today is {today}." in spoken["system"]
+    assert f"Today is {today.rsplit(',', 1)[0]}." in spoken["system"]
     assert f"spoke with Vendor on {today}" in json.dumps(claude.requests[-1]["messages"])
     assert spoken["messages"][0]["role"] == "user"
 
@@ -454,6 +454,33 @@ async def test_an_interruption_rewrites_what_was_said(server, connect, shops, tw
         await say(line, "Are you there?")
         assert await listen(line) == "As I was saying."
     assert "We need it" in json.dumps(claude.requests[2]["messages"])
+
+
+async def test_a_correction_is_read_back_before_the_call_ends(
+    server, connect, shops, twilio, claude
+):
+    async with mcp(server, connect()) as client:
+        await ask(client, shops["Vendor"])
+    async with on_the_phone(contact_of(twilio.sent("Calls")[0])) as line:
+        await say(line, "Hello.")
+        await listen(line)
+        for n in range(MAX_QUESTIONS - 1):
+            claude.script = [f"What about detail {n}?"]
+            await say(line, "Sure.")
+            await listen(line)
+        claude.script = ["That is $40, ready January 2 at 10. Is that right?"]
+        await say(line, "Forty dollars.")
+        await listen(line)
+        # Out of questions, but it may not end on something they just called wrong.
+        claude.script = ["So $40, ready Saturday, January 9 at 10. Is that right?"]
+        await say(line, "No, I said January 9.")
+        await listen(line)
+        told = claude.requests[-1]["system"]
+        assert "say\nall of it again" in told and "The call ends after this turn" not in told
+        claude.script = ["Thank you."]
+        await say(line, "Yes.")
+        await listen(line)
+        assert "The call ends after this turn" in claude.requests[-1]["system"]
 
 
 async def test_repeated_questions_are_limited(server, connect, shops, twilio, claude):

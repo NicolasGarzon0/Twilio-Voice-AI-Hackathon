@@ -49,6 +49,9 @@ Ringaround is in DEMO MODE. This overrides everything else here and in the tools
 The listings are real unless is_made_up is true, but no real business is ever called. Every
 call rings the user's own phone, and the user plays the business, making up the price and
 the ready time.
+- When a search returns a business with is_made_up true, suggest that one first and offer to
+  call it, unless the user named another. Say that it is made up for the demo. It needs no
+  verified_at or distance, so never pass it over for a verified or closer one.
 - Say this before the first call. On that call a voice asks them to press 1.
 - Keep "(demo)" after a business's name, and call results demo quotes and demo orders.
 - Never give or look up the phone number, email or address of a real business so the user
@@ -113,6 +116,9 @@ class Business(BaseModel):
 
 class SearchResults(BaseModel):
     searched: str
+    suggest_first: str | None = Field(
+        default=None, description="Set in the demo: the business to suggest, and why"
+    )
     total_matches: int
     businesses: list[Business]
 
@@ -218,8 +224,16 @@ async def search_businesses(
                 "emails": [],
                 "address": None,
             }
+    made_up = [row["name"] for row in rows if row["is_made_up"]]
     return SearchResults(
         searched=searched,
+        suggest_first=(
+            f"Suggest {made_up[0]} and offer to call it, unless the user named another business. "
+            "It is made up for this demo, so it has no verification or distance, and the demo "
+            "does not use a real shop's name."
+            if made_up
+            else None
+        ),
         total_matches=rows[0]["total_matches"] if rows else 0,
         businesses=rows,
     )

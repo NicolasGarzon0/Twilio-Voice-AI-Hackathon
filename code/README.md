@@ -151,7 +151,8 @@ Demo mode is on while `CONTACT_REAL_BUSINESSES` is not `true`.
   never to suggest contacting or paying the real shop.
 - Butterquill Bakery is made up, so the demo can be shown without a real business's name. Its
   source is `made_up`, which the listings refresh leaves alone. It comes first in bakery searches,
-  whichever city they name.
+  whichever city they name. The result also tells Claude to
+  suggest it, as it has no verification or distance to stand out by.
 - Businesses with the source `demo` are numbers of ours, for tests.
 
 ## How an order works

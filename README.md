@@ -7,7 +7,7 @@
 **Ask Claude for something a local shop sells. An AI agent phones the shop, brings back a quote,
 and orders once you approve.**
 
-[Try the demo](#try-the-demo) · [How it works](#how-it-works) · [Testing guides](testing/README.md) · [Technical guide](code/README.md) · [Website](https://ringaround.vercel.app)
+[Try the demo](#try-the-demo) · [How it works](#how-it-works) · [Testing guides](testing/README.md) · [Technical guide](code/README.md) · [Website](https://ringaround.vercel.app) · [Video](https://youtu.be/fSVqBBQYXeI)
 
 Built for the Twilio Voice AI Hackathon · [MIT License](LICENSE)
 
